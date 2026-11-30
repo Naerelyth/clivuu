@@ -38,8 +38,6 @@
         .clivuu-inline-popover row:selected:hover { background:@clivuu_itemSelectedHover; }
         .clivuu-inline-popover separator { background:@clivuu_divider;min-height:1px; }
         .clivuu-inline-popover checkbutton check:checked, .clivuu-inline-popover scale highlight { background:@clivuu_selected;color:@clivuu_selectedInk;border-color:@clivuu_selected; }
-        .clivuu-inline-popover .clivuu-color-action { background:@clivuu_hover;color:@clivuu_ink;border:1px solid @clivuu_border;border-radius:5px;min-height:24px;padding:4px 12px;font-weight:600; }
-        .clivuu-inline-popover .clivuu-color-action.suggested-action { background:@clivuu_selected;color:@clivuu_selectedInk;border-color:@clivuu_selected; }
         .clivuu-inline-popover .clivuu-confirm-popup { padding:0; }
         .clivuu-inline-popover .clivuu-confirm-icon { color:@clivuu_dangerIcon; }
         .clivuu-inline-popover .clivuu-confirm-icon-neutral { color:@clivuu_selected; }

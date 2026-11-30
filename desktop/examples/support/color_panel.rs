@@ -107,6 +107,45 @@ pub fn inspect(host: &gtk::Widget) -> Option<Value> {
     let has_preview = field("clivuu-color-preview")
         .is_some_and(|w| w.is_mapped() && w.width() >= 30 && w.height() >= 20);
     let has_copy_button = field("clivuu-color-copy").is_some_and(|w| w.is_mapped());
+    let rect_in_host = |w: &gtk::Widget| -> Option<Value> {
+        let b = w.compute_bounds(host)?;
+        Some(json!({
+            "x": b.x(),
+            "y": b.y(),
+            "width": b.width(),
+            "height": b.height(),
+        }))
+    };
+    let selected_swatch = widgets
+        .iter()
+        .find(|w| w.is_mapped() && w.has_css_class("clivuu-swatch-selected"))
+        .and_then(|sw| {
+            let hb = sw.compute_bounds(host)?;
+            let mut ancestor = sw.parent();
+            let mut clip_inset_left = hb.x();
+            while let Some(a) = ancestor {
+                if a.is::<gtk::ScrolledWindow>() {
+                    if let Some(sb) = sw.compute_bounds(&a) {
+                        clip_inset_left = sb.x();
+                    }
+                    break;
+                }
+                ancestor = a.parent();
+            }
+            Some(json!({
+                "x": hb.x(),
+                "y": hb.y(),
+                "width": hb.width(),
+                "height": hb.height(),
+                "clipInsetLeft": clip_inset_left,
+            }))
+        });
+    let cancel_button = field("clivuu-color-cancel")
+        .filter(|w| w.is_mapped())
+        .and_then(|w| rect_in_host(&w));
+    let ok_button = field("clivuu-color-ok")
+        .filter(|w| w.is_mapped())
+        .and_then(|w| rect_in_host(&w));
     Some(json!({
         "font": font.to_string(),
         "swatches": swatches,
@@ -119,6 +158,9 @@ pub fn inspect(host: &gtk::Widget) -> Option<Value> {
         "hasAlphaSlider": has_alpha_slider,
         "hasPreview": has_preview,
         "hasCopyButton": has_copy_button,
+        "selectedSwatch": selected_swatch,
+        "cancelButton": cancel_button,
+        "okButton": ok_button,
         "width": panel.width(),
     }))
 }

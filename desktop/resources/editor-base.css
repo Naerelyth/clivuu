@@ -17,7 +17,6 @@
             .clivuu-annotation-options separator { background:#9b9b9b; min-width:1px; }
             .clivuu-tool-separator { background:#9b9b9b; min-width:1px; }
             .clivuu-annotation-options scale { min-height:18px; padding:0 6px; }
-            .clivuu-color-editor .clivuu-color-action { min-width:56px; min-height:24px; padding:4px 12px; font-weight:600; }
             .clivuu-capture-toolbar.clivuu-theme-dark { background:#2c2c2c; color:#f2f2f2; border-color:#4a4a4a; }
             .clivuu-capture-toolbar.clivuu-theme-dark button:not(.clivuu-color-action) { color:#f2f2f2; }
             .clivuu-capture-toolbar.clivuu-theme-dark button:not(.clivuu-color-action):hover { background:#3d3d3d; }

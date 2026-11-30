@@ -22,6 +22,10 @@
   border-radius: 3px;
   background: transparent;
   box-shadow: none;
+  transition: border-color 90ms ease-out;
+}
+#clivuu-color-editor button.clivuu-swatch:hover {
+  border-color: alpha(currentColor, 0.48);
 }
 #clivuu-color-editor button.clivuu-swatch-selected {
   outline: 2px solid @color_accent;
@@ -34,6 +38,7 @@
   border: 0;
   border-radius: 8px;
   box-shadow: none;
+  transition: background-color 90ms ease-out;
 }
 #clivuu-color-editor button.clivuu-color-tool:hover {
   background: alpha(currentColor, 0.14);
@@ -42,10 +47,42 @@
   background: alpha(currentColor, 0.20);
 }
 #clivuu-color-editor button.clivuu-color-tool:disabled { opacity: 0.5; }
+#clivuu-color-editor button.clivuu-color-action {
+  min-width: 56px;
+  min-height: 24px;
+  padding: 4px 12px;
+  font-weight: 600;
+  background: alpha(currentColor, 0.10);
+  color: inherit;
+  border: 1px solid alpha(currentColor, 0.18);
+  border-radius: 6px;
+  box-shadow: none;
+  transition: background-color 90ms ease-out, border-color 90ms ease-out;
+}
+#clivuu-color-editor button.clivuu-color-action:not(.suggested-action):hover {
+  background: alpha(currentColor, 0.18);
+  border-color: alpha(currentColor, 0.32);
+}
+#clivuu-color-editor button.clivuu-color-action:not(.suggested-action):active {
+  background: alpha(currentColor, 0.25);
+  border-color: alpha(currentColor, 0.42);
+}
 #clivuu-color-editor button.clivuu-color-action.suggested-action {
   background: @color_accent;
   color: @color_accent_fg;
   border-color: @color_accent;
+}
+#clivuu-color-editor button.clivuu-color-action.suggested-action:hover {
+  background: @color_accent_hover;
+  border-color: @color_accent_hover;
+}
+#clivuu-color-editor button.clivuu-color-action.suggested-action:active {
+  background: @color_accent_active;
+  border-color: @color_accent_active;
+}
+#clivuu-color-editor button.clivuu-color-action:focus-visible {
+  outline: 2px solid @color_accent;
+  outline-offset: 1px;
 }
 #clivuu-color-editor .clivuu-color-canvas {
   background: @color_field;
@@ -140,4 +177,33 @@
 #clivuu-color-editor label.clivuu-color-status {
   color: @color_danger;
   font-size: 0.92em;
+}
+/* Compact inline toolbar sizing matching the 12px floating toolbar font. */
+#clivuu-color-editor.clivuu-color-inline button.clivuu-color-tool {
+  min-height: 20px;
+  padding: 2px 8px;
+  border-radius: 5px;
+}
+#clivuu-color-editor.clivuu-color-inline button.clivuu-color-action {
+  min-width: 48px;
+  min-height: 20px;
+  padding: 2px 10px;
+  border-radius: 5px;
+}
+#clivuu-color-editor.clivuu-color-inline .clivuu-color-canvas {
+  border-radius: 5px;
+}
+#clivuu-color-editor.clivuu-color-inline .clivuu-color-field {
+  min-height: 24px;
+  padding: 0 5px 0 6px;
+  border-radius: 5px;
+}
+#clivuu-color-editor.clivuu-color-inline .clivuu-color-field spinbutton text {
+  padding: 1px 0;
+}
+#clivuu-color-editor.clivuu-color-inline .clivuu-color-field button.clivuu-color-copy {
+  min-width: 18px;
+  min-height: 18px;
+  padding: 1px;
+  margin: 0 -1px 0 2px;
 }

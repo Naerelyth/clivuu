@@ -177,7 +177,64 @@ pub(crate) fn accent_tokens(dark: bool, raw: &str) -> (gdk::RGBA, String, &'stat
 }
 
 pub(super) fn style(dark: bool, accent: &str) -> String {
-    let (_, accent_bg, accent_fg, _) = accent_tokens(dark, accent);
+    let (rgba, accent_bg, accent_fg, _) = accent_tokens(dark, accent);
+    let hex_rgba = |r: f32, g: f32, b: f32, a: f32| {
+        format!(
+            "#{:02x}{:02x}{:02x}{:02x}",
+            (r.clamp(0., 1.) * 255.).round() as u8,
+            (g.clamp(0., 1.) * 255.).round() as u8,
+            (b.clamp(0., 1.) * 255.).round() as u8,
+            (a.clamp(0., 1.) * 255.).round() as u8,
+        )
+    };
+    let near_white = rgba.red() > 0.88 && rgba.green() > 0.88 && rgba.blue() > 0.88;
+    let lighten = |c: f32, t: f32| (c + (1. - c) * t).max(c + 0.08).min(1.);
+    let (accent_hover, accent_active) = if near_white {
+        (
+            hex_rgba(
+                rgba.red() * 0.88,
+                rgba.green() * 0.88,
+                rgba.blue() * 0.88,
+                rgba.alpha(),
+            ),
+            hex_rgba(
+                rgba.red() * 0.78,
+                rgba.green() * 0.78,
+                rgba.blue() * 0.78,
+                rgba.alpha(),
+            ),
+        )
+    } else if dark || accent_fg == "#ffffff" {
+        (
+            hex_rgba(
+                lighten(rgba.red(), 0.18),
+                lighten(rgba.green(), 0.18),
+                lighten(rgba.blue(), 0.18),
+                rgba.alpha(),
+            ),
+            hex_rgba(
+                rgba.red() * 0.86,
+                rgba.green() * 0.86,
+                rgba.blue() * 0.86,
+                rgba.alpha(),
+            ),
+        )
+    } else {
+        (
+            hex_rgba(
+                rgba.red() * 0.90,
+                rgba.green() * 0.90,
+                rgba.blue() * 0.90,
+                rgba.alpha(),
+            ),
+            hex_rgba(
+                rgba.red() * 0.80,
+                rgba.green() * 0.80,
+                rgba.blue() * 0.80,
+                rgba.alpha(),
+            ),
+        )
+    };
     let (field, danger) = if dark {
         ("#1d1d20", "#ff7b63")
     } else {
@@ -185,6 +242,8 @@ pub(super) fn style(dark: bool, accent: &str) -> String {
     };
     let mut css = include_str!("../../resources/color-panel.css").to_owned();
     for (token, value) in [
+        ("accent_hover", accent_hover.as_str()),
+        ("accent_active", accent_active.as_str()),
         ("accent_fg", accent_fg),
         ("accent", accent_bg.as_str()),
         ("field", field),
@@ -253,14 +312,23 @@ impl ColorPanel {
         let widget = column();
         widget.set_widget_name("clivuu-color-editor");
         widget.add_css_class("clivuu-color-editor");
-        widget.set_spacing(if dialog { 12 } else { 10 });
-        widget.set_width_request(if dialog { 520 } else { 460 });
+        if !dialog {
+            widget.add_css_class("clivuu-color-inline");
+            // Keep 4px inset inside PopupLayer's ScrolledWindow viewport so
+            // 2px+1px selected-swatch outlines and focus rings never clip.
+            widget.set_margin_top(4);
+            widget.set_margin_bottom(4);
+            widget.set_margin_start(4);
+            widget.set_margin_end(4);
+        }
+        widget.set_spacing(if dialog { 12 } else { 7 });
+        widget.set_width_request(if dialog { 520 } else { 400 });
         let top = row();
         let left = column();
         let right = column();
-        top.set_spacing(if dialog { 20 } else { 16 });
-        left.set_spacing(8);
-        right.set_spacing(8);
+        top.set_spacing(if dialog { 20 } else { 10 });
+        left.set_spacing(if dialog { 8 } else { 5 });
+        right.set_spacing(if dialog { 8 } else { 5 });
         right.set_hexpand(true);
         top.append(&left);
         top.append(&right);
@@ -306,7 +374,7 @@ impl ColorPanel {
             })
             .collect();
         let html = gtk::Entry::builder()
-            .width_chars(8)
+            .width_chars(if dialog { 8 } else { 7 })
             .max_width_chars(9)
             .max_length(9)
             .hexpand(true)
@@ -423,9 +491,12 @@ impl ColorPanel {
                 hsv_to_rgb([(i % 8) as f64 * 45., [255., 170., 100., 55.][i / 8], 255.]);
             basics.push(format!("#{r:02x}{g:02x}{b:02x}"));
         }
+        let swatch_gap = if dialog { 4 } else { 3 };
         let basic_grid = column();
+        basic_grid.set_spacing(swatch_gap);
         for colors in basics.chunks(8) {
             let r = row();
+            r.set_spacing(swatch_gap);
             for color in colors {
                 let weak = Rc::downgrade(&this.0);
                 let value = color.clone();
@@ -455,8 +526,10 @@ impl ColorPanel {
         });
         left.append(&this.0.custom_label);
         let custom_grid = column();
+        custom_grid.set_spacing(swatch_gap);
         for y in 0..2 {
             let r = row();
+            r.set_spacing(swatch_gap);
             for x in 0..8 {
                 let i = y * 8 + x;
                 let weak = Rc::downgrade(&this.0);
@@ -514,13 +587,18 @@ impl ColorPanel {
             }
         });
         let graphics = row();
-        graphics.set_spacing(6);
+        graphics.set_spacing(if dialog { 6 } else { 5 });
         graphics.set_vexpand(true);
         right.append(&graphics);
-        let plane = this.canvas(234, 150, 0);
+        let (plane_w, plane_h, val_w) = if dialog {
+            (234, 150, 16)
+        } else {
+            (186, 120, 14)
+        };
+        let plane = this.canvas(plane_w, plane_h, 0);
         plane.set_hexpand(true);
         plane.set_vexpand(true);
-        let value = this.canvas(16, 150, 1);
+        let value = this.canvas(val_w, plane_h, 1);
         value.set_vexpand(true);
         let plane_frame = frame(&plane, true);
         plane_frame.set_vexpand(true);
@@ -529,21 +607,30 @@ impl ColorPanel {
         graphics.append(&plane_frame);
         graphics.append(&value_frame);
         let bars = row();
-        bars.set_spacing(6);
+        bars.set_spacing(if dialog { 6 } else { 5 });
         right.append(&bars);
-        let preview = this.canvas(if alpha_enabled { 42 } else { 256 }, 22, 2);
+        let bar_h = if dialog { 22 } else { 20 };
+        let preview_w = if alpha_enabled {
+            if dialog { 42 } else { 36 }
+        } else if dialog {
+            256
+        } else {
+            207
+        };
+        let preview = this.canvas(preview_w, bar_h, 2);
         preview.set_widget_name("clivuu-color-preview");
         preview.set_hexpand(!alpha_enabled);
         bars.append(&frame(&preview, !alpha_enabled));
         if alpha_enabled {
-            let alpha_slider = this.canvas(196, 22, 3);
+            let alpha_slider = this.canvas(if dialog { 196 } else { 164 }, bar_h, 3);
             alpha_slider.set_widget_name("clivuu-color-alpha-slider");
             alpha_slider.set_hexpand(true);
             bars.append(&frame(&alpha_slider, true));
         }
+        let grid_gap = if dialog { 6 } else { 4 };
         let grid = gtk::Grid::builder()
-            .column_spacing(6)
-            .row_spacing(6)
+            .column_spacing(grid_gap)
+            .row_spacing(grid_gap)
             .column_homogeneous(true)
             .build();
         for i in 0..3 {
@@ -615,8 +702,10 @@ impl ColorPanel {
         };
         let buttons = row();
         buttons.set_halign(gtk::Align::End);
-        buttons.set_spacing(8);
-        buttons.set_margin_top(4);
+        buttons.set_spacing(6);
+        buttons.set_margin_top(2);
+        cancel.set_widget_name("clivuu-color-cancel");
+        ok.set_widget_name("clivuu-color-ok");
         for b in [&cancel, &ok] {
             b.add_css_class("clivuu-color-action");
             b.add_css_class("pill");
