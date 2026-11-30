@@ -112,7 +112,7 @@ impl Default for Options {
             image_bounds: None,
             without_cursor: None,
             dark: true,
-            accent: "#bd93f9".into(),
+            accent: crate::ui::color::DEFAULT_ACCENT.into(),
             display: CaptureStyle::default(),
             detect_windows: true,
             live: None,

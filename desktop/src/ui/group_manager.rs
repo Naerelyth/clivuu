@@ -118,22 +118,19 @@ impl GroupWindows {
             Some("light") => adw::ColorScheme::ForceLight,
             _ => adw::ColorScheme::Default,
         });
+        let accent = values["accent-color"]
+            .as_str()
+            .unwrap_or(super::color::DEFAULT_ACCENT);
         let font = values["preferences-font"].as_str().unwrap_or("");
-        let mut css = super::preferences::style(dark, font);
-        let accent = values["accent-color"].as_str().unwrap_or("#bd93f9");
-        let (chip_border, badge_bg, muted_fg) = if dark {
-            ("#565a70", "#21222c", "#b6b7c5")
-        } else {
-            ("#c8c5d8", "#eeecf5", "#626477")
-        };
-        css.push_str(&format!(
-            "\n.clivuu-group-current {{ background: alpha({accent}, 0.18); color: {accent}; border-radius: 99px; padding: 2px 8px; font-size: 11px; font-weight: 600; }}\
-             \n.clivuu-group-count {{ background: {badge_bg}; color: {muted_fg}; border: 1px solid {chip_border}; border-radius: 99px; padding: 1px 7px; font-size: 11px; font-weight: 500; }}\
-             \n.clivuu-color-chip {{ background: transparent; min-width: 26px; min-height: 26px; padding: 3px; border-radius: 99px; border: 2px solid transparent; }}\
-             \n.clivuu-color-chip-active {{ background: alpha({accent}, 0.14); border-color: {accent}; }}\
-             \n.clivuu-switcher-key {{ background: {badge_bg}; color: {muted_fg}; border: 1px solid {chip_border}; border-radius: 5px; min-width: 20px; padding: 1px 5px; font-size: 11px; font-weight: 600; }}\
-             \n.clivuu-group-error {{ background: transparent; color: #ff6e6e; font-size: 12px; }}"
-        ));
+        let mut css = super::preferences::style(dark, accent, font);
+        css.push_str(
+            "\n.clivuu-group-current { background: alpha(@accent_bg_color, 0.16); color: @accent_color; border-radius: 99px; padding: 2px 8px; font-size: 11px; font-weight: 600; }\
+             \n.clivuu-group-count { background: alpha(currentColor, 0.08); color: alpha(currentColor, 0.72); border: 1px solid @borders; border-radius: 99px; padding: 1px 7px; font-size: 11px; font-weight: 500; }\
+             \n.clivuu-color-chip { background: transparent; min-width: 26px; min-height: 26px; padding: 3px; border-radius: 99px; border: 2px solid transparent; }\
+             \n.clivuu-color-chip-active { background: alpha(@accent_bg_color, 0.14); border-color: @accent_bg_color; }\
+             \n.clivuu-switcher-key { background: alpha(currentColor, 0.08); color: alpha(currentColor, 0.72); border: 1px solid @borders; border-radius: 5px; min-width: 20px; padding: 1px 5px; font-size: 11px; font-weight: 600; }\
+             \n.clivuu-group-error { background: transparent; color: @error_color; font-size: 12px; }",
+        );
         self.theme.load_from_string(&css);
     }
 
@@ -662,7 +659,6 @@ impl ManageView {
             .build();
 
         let side_bar = adw::ToolbarView::new();
-        side_bar.add_css_class("preferences-sidebar");
         let side_header = adw::HeaderBar::builder()
             .show_start_title_buttons(false)
             .show_end_title_buttons(false)
@@ -1050,7 +1046,6 @@ impl ManageView {
             .content_width(420)
             .build();
         dialog.set_widget_name("create-group-dialog");
-        dialog.add_css_class("clivuu-preferences-dialog");
         let close_dlg = dialog.downgrade();
         let form = CreateForm::new(owner, move_ids, move || {
             if let Some(d) = close_dlg.upgrade() {
@@ -1328,7 +1323,6 @@ impl ManageView {
                 &[&count.to_string()],
             ))
             .build();
-        dialog.add_css_class("clivuu-preferences-dialog");
         dialog.add_responses(&[("resp-cancel", &t("Cancel")), ("resp-confirm", &t("Empty"))]);
         dialog.set_response_appearance("resp-confirm", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("resp-cancel"));
@@ -1386,7 +1380,6 @@ impl ManageView {
                 )
             })
             .build();
-        dialog.add_css_class("clivuu-preferences-dialog");
 
         let combo_row = if count > 0 && !candidates.is_empty() {
             let labels: Vec<&str> = candidates.iter().map(|(_, d)| d.as_str()).collect();

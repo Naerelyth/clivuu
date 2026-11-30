@@ -11,9 +11,9 @@ pub struct DecorationStyle {
 impl Default for DecorationStyle {
     fn default() -> Self {
         Self {
-            accent: gdk::RGBA::parse("#bd93f9").unwrap(),
+            accent: gdk::RGBA::parse(crate::ui::color::DEFAULT_ACCENT).unwrap(),
             ink: gdk::RGBA::WHITE,
-            selected_ink: gdk::RGBA::parse("#282a36").unwrap(),
+            selected_ink: gdk::RGBA::parse("#1e1e1e").unwrap(),
         }
     }
 }

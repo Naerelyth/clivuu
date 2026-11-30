@@ -146,7 +146,6 @@ impl Preferences {
     }
     fn layout(self: &Rc<Self>) {
         let side = adw::ToolbarView::new();
-        side.add_css_class("preferences-sidebar");
         let header = adw::HeaderBar::builder()
             .show_start_title_buttons(false)
             .show_end_title_buttons(false)
@@ -268,7 +267,14 @@ impl Preferences {
     }
     fn apply_style(&self, values: &Values) {
         let dark = adw::StyleManager::default().is_dark();
-        let css = style(dark, values["preferences-font"].as_str().unwrap_or(""));
+        let accent = values["accent-color"]
+            .as_str()
+            .unwrap_or(super::color::DEFAULT_ACCENT);
+        let css = style(
+            dark,
+            accent,
+            values["preferences-font"].as_str().unwrap_or(""),
+        );
         if *self.css.borrow() != css {
             self.theme.load_from_string(&css);
             self.css.replace(css);
@@ -646,7 +652,6 @@ impl Preferences {
                 let dialog = adw::AlertDialog::builder()
                     .heading(t("Restore default settings?"))
                     .build();
-                dialog.add_css_class("clivuu-preferences-dialog");
                 dialog.add_responses(&[("cancel", &t("Cancel")), ("reset", &t("Reset"))]);
                 dialog.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
                 dialog.set_default_response(Some("cancel"));
@@ -894,50 +899,13 @@ impl Drop for Preferences {
     }
 }
 
-pub(crate) fn style(dark: bool, font: &str) -> String {
-    let colors = if dark {
-        [
-            "#282a36",
-            "#21222c",
-            "#343746",
-            "#f8f8f2",
-            "#b6b7c5",
-            "#44475a",
-            "#bd93f9",
-            "#ff808b",
-            "#00000075",
-        ]
-    } else {
-        [
-            "#f8f7fc",
-            "#eeecf5",
-            "#ffffff",
-            "#282a36",
-            "#626477",
-            "#dedbe9",
-            "#7952b3",
-            "#b92e48",
-            "#00000047",
-        ]
-    };
-    let mut css = include_str!("../../resources/preferences.css").to_owned();
-    for (token, value) in [
-        "background",
-        "sidebar",
-        "surface",
-        "ink",
-        "muted",
-        "border",
-        "accent",
-        "danger",
-        "scrim",
-    ]
-    .into_iter()
-    .zip(colors)
-    {
-        css = css.replace(&format!("@prefs_{token}"), value);
-    }
-    css.push_str(&super::color::style(dark));
+pub(crate) fn style(dark: bool, accent: &str, font: &str) -> String {
+    let (_, accent_bg, accent_fg, standalone) = super::color::accent_tokens(dark, accent);
+    let mut css = include_str!("../../resources/preferences.css")
+        .replace("@prefs_accent_bg", &accent_bg)
+        .replace("@prefs_accent_fg", accent_fg)
+        .replace("@prefs_accent_color", &standalone);
+    css.push_str(&super::color::style(dark, accent));
     if !font.is_empty() {
         use glib::translate::IntoGlib;
         let desc = gtk::pango::FontDescription::from_string(font);

@@ -513,36 +513,12 @@ impl Toolbar {
 }
 
 fn theme_css(dark: bool, accent: &str) -> (String, gtk::gdk::RGBA, gtk::gdk::RGBA) {
-    let accent = gtk::gdk::RGBA::parse(accent)
-        .unwrap_or_else(|_| gtk::gdk::RGBA::new(0.741, 0.576, 0.976, 1.));
-    let linear = |v: f32| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let background: [f32; 3] = if dark {
-        [40., 42., 54.]
-    } else {
-        [230., 230., 230.]
-    };
-    let channel = |foreground: f32, background: f32| {
-        linear(foreground * accent.alpha() + background / 255. * (1. - accent.alpha()))
-    };
-    let selected = if channel(accent.red(), background[0]) * 0.2126
-        + channel(accent.green(), background[1]) * 0.7152
-        + channel(accent.blue(), background[2]) * 0.0722
-        > 0.179
-    {
-        "#282a36"
-    } else {
-        "#f8f8f2"
-    };
+    let (accent_color, accent_bg, selected, check_color) =
+        super::color::accent_tokens(dark, accent);
     let (colors, danger) = if dark {
         (
             (
-                "#282a36", "#f8f8f2", "#625578", "#44475a", "#21222c", "#625578",
+                "#2c2c2c", "#f2f2f2", "#4a4a4a", "#3d3d3d", "#1e1e1e", "#4a4a4a",
             ),
             ("#cf3a3a", "#df4848", "#ffffff", "#ff6b6b", "#e55353"),
         )
@@ -554,8 +530,7 @@ fn theme_css(dark: bool, accent: &str) -> (String, gtk::gdk::RGBA, gtk::gdk::RGB
             ("#d93025", "#c0251b", "#ffffff", "#c92a22", "#b8251b"),
         )
     };
-    let accent_color = accent;
-    let hex_rgba = |r: f32, g: f32, b: f32, a: f32| {
+    let rgba_hex = |r: f32, g: f32, b: f32, a: f32| {
         format!(
             "#{:02x}{:02x}{:02x}{:02x}",
             (r.clamp(0., 1.) * 255.).round() as u8,
@@ -564,39 +539,23 @@ fn theme_css(dark: bool, accent: &str) -> (String, gtk::gdk::RGBA, gtk::gdk::RGB
             (a.clamp(0., 1.) * 255.).round() as u8
         )
     };
-    let check_color = if dark {
-        hex_rgba(
-            accent.red().max(0.35),
-            accent.green().max(0.35),
-            accent.blue().max(0.35),
-            accent.alpha(),
-        )
-    } else {
-        hex_rgba(
-            accent.red() * 0.72,
-            accent.green() * 0.72,
-            accent.blue() * 0.72,
-            accent.alpha(),
-        )
-    };
-    let item_selected = hex_rgba(
-        accent.red(),
-        accent.green(),
-        accent.blue(),
-        accent.alpha() * if dark { 0.18 } else { 0.16 },
+    let item_selected = rgba_hex(
+        accent_color.red(),
+        accent_color.green(),
+        accent_color.blue(),
+        accent_color.alpha() * if dark { 0.18 } else { 0.16 },
     );
-    let item_selected_hover = hex_rgba(
-        accent.red(),
-        accent.green(),
-        accent.blue(),
-        accent.alpha() * if dark { 0.26 } else { 0.24 },
+    let item_selected_hover = rgba_hex(
+        accent_color.red(),
+        accent_color.green(),
+        accent_color.blue(),
+        accent_color.alpha() * if dark { 0.26 } else { 0.24 },
     );
     let (item_hover, item_active, pop_bg, pop_border) = if dark {
-        ("#ffffff14", "#ffffff22", "#252734", "#3e4255")
+        ("#ffffff14", "#ffffff22", "#303030", "#4a4a4a")
     } else {
-        ("#0000000f", "#0000001c", "#fbfbfd", "#d3d7e3")
+        ("#0000000f", "#0000001c", "#ffffff", "#d4d4d4")
     };
-    let accent = hex_rgba(accent.red(), accent.green(), accent.blue(), accent.alpha());
     let mut css = include_str!("../../resources/editor.css").to_owned();
     for (token, value) in [
         ("itemSelectedHover", item_selected_hover.as_str()),
@@ -607,7 +566,7 @@ fn theme_css(dark: bool, accent: &str) -> (String, gtk::gdk::RGBA, gtk::gdk::RGB
         ("popBorder", pop_border),
         ("popBg", pop_bg),
         ("selectedInk", selected),
-        ("selected", accent.as_str()),
+        ("selected", accent_bg.as_str()),
         ("background", colors.0),
         ("ink", colors.1),
         ("border", colors.2),
@@ -622,7 +581,7 @@ fn theme_css(dark: bool, accent: &str) -> (String, gtk::gdk::RGBA, gtk::gdk::RGB
     ] {
         css = css.replace(&format!("@clivuu_{token}"), value);
     }
-    css.push_str(&super::color::style(dark));
+    css.push_str(&super::color::style(dark, accent));
     (
         css,
         accent_color,

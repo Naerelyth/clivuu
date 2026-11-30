@@ -43,7 +43,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             dark: true,
-            accent: "#bd93f9".into(),
+            accent: super::color::DEFAULT_ACCENT.into(),
             display: crate::editor::capture_draw::CaptureStyle::default(),
         }
     }

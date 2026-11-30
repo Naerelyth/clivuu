@@ -126,30 +126,70 @@ fn draw_marker(c: &gtk::cairo::Context, x0: f64, y0: f64, x1: f64, y1: f64) {
         let _ = c.stroke();
     }
 }
-pub(super) fn style(dark: bool) -> String {
-    let colors = if dark {
-        [
-            "#282a36", "#343746", "#f8f8f2", "#44475a", "#bd93f9", "#21222c", "#a4a7b5", "#ff5555",
-        ]
+pub(crate) const DEFAULT_ACCENT: &str = "#bd93f9";
+
+pub(crate) fn accent_tokens(dark: bool, raw: &str) -> (gdk::RGBA, String, &'static str, String) {
+    let rgba = gdk::RGBA::parse(raw).unwrap_or_else(|_| gdk::RGBA::new(0.741, 0.576, 0.976, 1.));
+    let linear = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let backdrop = if dark { 44. / 255. } else { 230. / 255. };
+    let blend = |fg: f32| linear(fg * rgba.alpha() + backdrop * (1. - rgba.alpha()));
+    let luminance =
+        blend(rgba.red()) * 0.2126 + blend(rgba.green()) * 0.7152 + blend(rgba.blue()) * 0.0722;
+    let fg = if luminance > 0.36 {
+        "#1e1e1e"
     } else {
-        [
-            "#f8f7fc", "#ffffff", "#282a36", "#dedbe9", "#7952b3", "#ffffff", "#6b687d", "#d9383a",
-        ]
+        "#ffffff"
+    };
+    let hex_rgba = |r: f32, g: f32, b: f32, a: f32| {
+        format!(
+            "#{:02x}{:02x}{:02x}{:02x}",
+            (r.clamp(0., 1.) * 255.).round() as u8,
+            (g.clamp(0., 1.) * 255.).round() as u8,
+            (b.clamp(0., 1.) * 255.).round() as u8,
+            (a.clamp(0., 1.) * 255.).round() as u8,
+        )
+    };
+    let bg = hex_rgba(rgba.red(), rgba.green(), rgba.blue(), rgba.alpha());
+    let standalone = if dark {
+        hex_rgba(
+            rgba.red().max(0.35),
+            rgba.green().max(0.35),
+            rgba.blue().max(0.35),
+            rgba.alpha(),
+        )
+    } else if luminance > 0.45 {
+        hex_rgba(
+            rgba.red() * 0.72,
+            rgba.green() * 0.72,
+            rgba.blue() * 0.72,
+            rgba.alpha(),
+        )
+    } else {
+        bg.clone()
+    };
+    (rgba, bg, fg, standalone)
+}
+
+pub(super) fn style(dark: bool, accent: &str) -> String {
+    let (_, accent_bg, accent_fg, _) = accent_tokens(dark, accent);
+    let (field, danger) = if dark {
+        ("#1d1d20", "#ff7b63")
+    } else {
+        ("#ffffff", "#e01b24")
     };
     let mut css = include_str!("../../resources/color-panel.css").to_owned();
     for (token, value) in [
-        "background",
-        "surface",
-        "ink",
-        "border",
-        "accent",
-        "field",
-        "muted",
-        "danger",
-    ]
-    .into_iter()
-    .zip(colors)
-    {
+        ("accent_fg", accent_fg),
+        ("accent", accent_bg.as_str()),
+        ("field", field),
+        ("danger", danger),
+    ] {
         css = css.replace(&format!("@color_{token}"), value);
     }
     css

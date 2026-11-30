@@ -8,7 +8,7 @@ Open settings from the tray menu (`Preferences`), pin shortcut (`Ctrl+Shift+P`),
 
 - **Interface**:
   - `Interface language` (`language`): `System default`, `English`, or `简体中文` (endonyms).
-  - `Appearance` (`theme`): `Follow system`, `Light`, or `Dark` Dracula theme styling.
+  - `Appearance` (`theme`): `Follow system`, `Light`, or `Dark` theme styling.
   - `Preferences font` (`preferences-font`): Pango font override (`""` uses the GTK system font) for Preferences and dialogs opened from it.
   - `Accent color` (`accent-color`): picker + inline reset button (default `#bd93f9ff`). Applied to active buttons, capture selection borders, active pin glow, and controls.
 - **Startup**:

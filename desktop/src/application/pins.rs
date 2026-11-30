@@ -159,7 +159,7 @@ impl Pins {
     ) -> Rc<Self> {
         let dark = adw::StyleManager::default().is_dark();
         let css = gtk::CssProvider::new();
-        css.load_from_string(&pin_css(dark, "#bd93f9"));
+        css.load_from_string(&pin_css(dark, crate::ui::color::DEFAULT_ACCENT));
         gtk::style_context_add_provider_for_display(
             display,
             &css,
@@ -193,7 +193,11 @@ impl Pins {
             queued: Cell::new(false),
             syncing: Cell::new(false),
             pending_input: RefCell::new(None),
-            theme: RefCell::new(Toolbar::install_theme(display, dark, "#bd93f9")),
+            theme: RefCell::new(Toolbar::install_theme(
+                display,
+                dark,
+                crate::ui::color::DEFAULT_ACCENT,
+            )),
             appearance: RefCell::new(None),
             language: Cell::new(clivuu_core::i18n::current_language()),
             css,
@@ -280,7 +284,7 @@ impl Pins {
             dark,
             settings["accent-color"]
                 .as_str()
-                .unwrap_or("#bd93f9")
+                .unwrap_or(crate::ui::color::DEFAULT_ACCENT)
                 .to_string(),
         );
         if self.appearance.borrow().as_ref() == Some(&appearance) {
@@ -2196,35 +2200,35 @@ fn pin_css(dark: bool, accent: &str) -> String {
         .to_string();
     let tokens = if dark {
         [
-            ("@pin_menu_bg", "#252732"),
-            ("@pin_menu_fg", "#f2f3f7"),
-            ("@pin_menu_muted", "#969cb0"),
-            ("@pin_menu_border", "#3c4052"),
+            ("@pin_menu_bg", "#303030"),
+            ("@pin_menu_fg", "#f2f2f2"),
+            ("@pin_menu_muted", "#9a9996"),
+            ("@pin_menu_border", "#4a4a4a"),
             ("@pin_menu_highlight", "alpha(#ffffff, 0.06)"),
-            ("@pin_menu_sep", "#353949"),
-            ("@pin_menu_hover", "#323646"),
-            ("@pin_menu_press", "#3c4154"),
-            ("@pin_stepper_bg", "#1d1f28"),
-            ("@pin_stepper_border", "#383c4d"),
-            ("@pin_danger_fg", "#ff7a7a"),
-            ("@pin_danger_hover", "alpha(#ff5555, 0.15)"),
+            ("@pin_menu_sep", "#424242"),
+            ("@pin_menu_hover", "#3d3d3d"),
+            ("@pin_menu_press", "#474747"),
+            ("@pin_stepper_bg", "#242424"),
+            ("@pin_stepper_border", "#454545"),
+            ("@pin_danger_fg", "#ff7b63"),
+            ("@pin_danger_hover", "alpha(#e01b24, 0.18)"),
             ("@pin_active_bg", "alpha(@pin_accent, 0.16)"),
             ("@pin_active_hover", "alpha(@pin_accent, 0.24)"),
         ]
     } else {
         [
-            ("@pin_menu_bg", "#fbfbfd"),
-            ("@pin_menu_fg", "#1f232b"),
-            ("@pin_menu_muted", "#687082"),
-            ("@pin_menu_border", "#d5d8e2"),
+            ("@pin_menu_bg", "#ffffff"),
+            ("@pin_menu_fg", "#2e2e2e"),
+            ("@pin_menu_muted", "#77767b"),
+            ("@pin_menu_border", "#d4d4d4"),
             ("@pin_menu_highlight", "alpha(#ffffff, 0.85)"),
-            ("@pin_menu_sep", "#e5e7ef"),
-            ("@pin_menu_hover", "#edeff5"),
-            ("@pin_menu_press", "#e1e4ee"),
-            ("@pin_stepper_bg", "#f0f2f7"),
-            ("@pin_stepper_border", "#d4d8e2"),
-            ("@pin_danger_fg", "#cf2b2b"),
-            ("@pin_danger_hover", "alpha(#d93025, 0.10)"),
+            ("@pin_menu_sep", "#e6e6e6"),
+            ("@pin_menu_hover", "#f0f0f0"),
+            ("@pin_menu_press", "#e4e4e4"),
+            ("@pin_stepper_bg", "#f5f5f5"),
+            ("@pin_stepper_border", "#d8d8d8"),
+            ("@pin_danger_fg", "#c01c28"),
+            ("@pin_danger_hover", "alpha(#e01b24, 0.10)"),
             ("@pin_active_bg", "alpha(@pin_accent, 0.14)"),
             ("@pin_active_hover", "alpha(@pin_accent, 0.21)"),
         ]

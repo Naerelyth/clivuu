@@ -147,7 +147,6 @@ impl Preferences {
             .content_width(560)
             .build();
         window.set_widget_name("preferences-color-dialog");
-        window.add_css_class("clivuu-preferences-dialog");
         let values = self.config.values();
         let initial = values[key].as_str().expect("validated color");
         let alpha_enabled = config::schema()[key]["alpha"] == true;

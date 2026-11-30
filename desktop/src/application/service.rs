@@ -1023,7 +1023,7 @@ pub(crate) fn options(settings: &serde_json::Map<String, Value>) -> capture::Opt
         },
         accent: settings["accent-color"]
             .as_str()
-            .unwrap_or("#bd93f9")
+            .unwrap_or(crate::ui::color::DEFAULT_ACCENT)
             .into(),
         ..Default::default()
     };

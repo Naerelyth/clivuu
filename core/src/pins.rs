@@ -21,12 +21,12 @@ pub const DEFAULT_GROUP: &str = "default";
 pub const MAX_GROUPS: usize = 64;
 pub const MAX_GROUP_NAME_LEN: usize = 128;
 pub const GROUP_COLOR_PRESETS: &[(&str, &str)] = &[
-    ("Red", "#ff5555"),
-    ("Orange", "#ffb86c"),
-    ("Yellow", "#f1fa8c"),
-    ("Green", "#50fa7b"),
-    ("Blue", "#5bc0eb"),
-    ("Purple", "#bd93f9"),
+    ("Red", "#e01b24"),
+    ("Orange", "#ff7800"),
+    ("Yellow", "#f5c211"),
+    ("Green", "#2ec27e"),
+    ("Blue", "#3584e4"),
+    ("Purple", "#9141ac"),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

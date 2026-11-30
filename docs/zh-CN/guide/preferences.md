@@ -8,7 +8,7 @@
 
 - **界面外观**：
   - `界面语言`（`language`）：`System default`（跟随系统）、`English` 或 `简体中文`（选项使用各语言母语名称展示）。
-  - `外观`（`theme`）：`Follow system`（跟随系统）、`Light`（浅色）或 `Dark`（深色 Dracula 配色）。
+  - `外观`（`theme`）：`Follow system`（跟随系统）、`Light`（浅色）或 `Dark`（深色外观）。
   - `设置界面字体`（`preferences-font`）：自定义 Pango 字体（留空时沿用 GTK 系统字体），仅用于设置窗口及其对话框。
   - `强调色`（`accent-color`）：默认 `#bd93f9ff`，同行右侧带还原按钮；作用于激活工具按钮、截图选区边框、活跃贴图光晕及界面控件。
 - **启动**：

@@ -1,15 +1,7 @@
-/* Shared content; hosts supply fonts and confirmation actions. The widget name
- * keeps generic toolbar button rules from changing the palette or channels. */
-popover.clivuu-color-popover > contents,
-popover.clivuu-color-popover arrow {
-  background: @color_background;
-  color: @color_ink;
-  border-color: @color_border;
-}
-popover.clivuu-color-popover > contents { padding: 20px; }
+/* Shared content; hosts supply backgrounds, fonts, and confirmation actions. */
 #clivuu-color-editor {
-  background: @color_background;
-  color: @color_ink;
+  background: transparent;
+  color: inherit;
 }
 #clivuu-color-editor label,
 #clivuu-color-editor entry,
@@ -26,8 +18,9 @@ popover.clivuu-color-popover > contents { padding: 20px; }
   min-width: 20px;
   min-height: 20px;
   padding: 0;
-  border: 1px solid @color_border;
+  border: 1px solid alpha(currentColor, 0.22);
   border-radius: 3px;
+  background: transparent;
   box-shadow: none;
 }
 #clivuu-color-editor button.clivuu-swatch-selected {
@@ -37,25 +30,33 @@ popover.clivuu-color-popover > contents { padding: 20px; }
 #clivuu-color-editor button.clivuu-color-tool {
   min-height: 24px;
   padding: 4px 10px;
-  background: @color_surface;
+  background: alpha(currentColor, 0.08);
   border: 0;
   border-radius: 8px;
   box-shadow: none;
 }
 #clivuu-color-editor button.clivuu-color-tool:hover {
-  background: alpha(@color_accent, 0.12);
+  background: alpha(currentColor, 0.14);
+}
+#clivuu-color-editor button.clivuu-color-tool:active {
+  background: alpha(currentColor, 0.20);
 }
 #clivuu-color-editor button.clivuu-color-tool:disabled { opacity: 0.5; }
+#clivuu-color-editor button.clivuu-color-action.suggested-action {
+  background: @color_accent;
+  color: @color_accent_fg;
+  border-color: @color_accent;
+}
 #clivuu-color-editor .clivuu-color-canvas {
   background: @color_field;
-  border: 1px solid @color_border;
+  border: 1px solid alpha(currentColor, 0.18);
   border-radius: 6px;
 }
 #clivuu-color-editor .clivuu-color-field {
   min-height: 30px;
   padding: 0 7px 0 8px;
   background: @color_field;
-  border: 1px solid @color_border;
+  border: 1px solid alpha(currentColor, 0.18);
   border-radius: 6px;
 }
 #clivuu-color-editor .clivuu-color-field:hover {
@@ -72,7 +73,7 @@ popover.clivuu-color-popover > contents { padding: 20px; }
   box-shadow: 0 0 0 1px alpha(@color_danger, 0.35);
 }
 #clivuu-color-editor .clivuu-color-field label.clivuu-color-tag {
-  color: @color_muted;
+  color: alpha(currentColor, 0.65);
   font-size: 0.9em;
   font-weight: 600;
 }
@@ -127,10 +128,10 @@ popover.clivuu-color-popover > contents { padding: 20px; }
   border-radius: 4px;
   background: transparent;
   box-shadow: none;
-  color: @color_muted;
+  color: alpha(currentColor, 0.65);
 }
 #clivuu-color-editor .clivuu-color-field button.clivuu-color-copy:hover {
-  color: @color_ink;
+  color: inherit;
   background: alpha(@color_accent, 0.14);
 }
 #clivuu-color-editor .clivuu-color-field button.clivuu-color-copy.clivuu-color-copied {

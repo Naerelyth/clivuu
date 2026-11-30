@@ -33,7 +33,7 @@ impl Default for CaptureStyle {
         });
         Self {
             border_width: 2.,
-            accent: gdk::RGBA::parse("#bd93f9").unwrap(),
+            accent: gdk::RGBA::parse(crate::ui::color::DEFAULT_ACCENT).unwrap(),
             mask: *MASK,
             anchor: gdk::RGBA::WHITE,
             anchors: true,

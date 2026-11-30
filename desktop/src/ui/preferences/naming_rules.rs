@@ -8,7 +8,6 @@ impl Preferences {
             .content_height(600)
             .build();
         dialog.set_widget_name("naming-rules-dialog");
-        dialog.add_css_class("clivuu-preferences-dialog");
         let view = adw::ToolbarView::new();
         view.add_css_class("clivuu-preferences");
         let title = gtk::Label::builder()
@@ -115,7 +114,6 @@ impl Preferences {
             .build();
         let box_ = gtk::Box::new(gtk::Orientation::Vertical, 0);
         box_.add_css_class("card");
-        box_.add_css_class("naming-example");
         box_.append(&example);
         group.add(&box_);
         page.add(&group);
