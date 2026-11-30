@@ -243,9 +243,19 @@ jobs:
             --appimage-runtime "/tmp/clivuu-appimage-tools/runtime-${arch}"
 
           depends=$(dpkg-deb -f "$deb" Depends)
+          recommends=$(dpkg-deb -f "$deb" Recommends)
+          suggests=$(dpkg-deb -f "$deb" Suggests)
           echo "DEB Depends (${deb_arch}): ${depends}"
           grep -Fq "libc6" <<<"$depends"
+          ! grep -Eq 'libc6 \([^)]*2\.39' <<<"$depends"
           grep -Fq "libgtk-4-1 (>= 4.14)" <<<"$depends"
+          grep -Fq "ffmpeg" <<<"$depends"
+          grep -Fq "libx11-6" <<<"$recommends"
+          grep -Fq "libxfixes3" <<<"$recommends"
+          grep -Fq "curl" <<<"$suggests"
+          grep -Fq "cups-client" <<<"$suggests"
+          grep -Fq "libtesseract5" <<<"$suggests"
+          ! readelf -V /tmp/clivuu-target/release/clivuu /tmp/clivuu-target/release/clivuu-desktop | grep -Fq "GLIBC_2.39"
 
           build_id() {
             readelf -n "$1" | awk '/Build ID:/ { print $3; exit }'
@@ -440,13 +450,24 @@ jobs:
           test -f "$rpm_pkg"
 
           reqs=$(rpm -qp --requires "$rpm_pkg")
+          recs=$(rpm -qp --recommends "$rpm_pkg")
+          sugs=$(rpm -qp --suggests "$rpm_pkg")
           grep -Fq "libc.so.6" <<<"$reqs"
+          ! grep -Fq "GLIBC_2.39" <<<"$reqs"
           grep -Fq "gtk4 >= 4.14" <<<"$reqs"
           grep -Fq "pipewire-gstreamer" <<<"$reqs"
           grep -Fq "gtk4-layer-shell" <<<"$reqs"
+          grep -Fqx "(ffmpeg-free or ffmpeg)" <<<"$reqs"
+          ! grep -Fqx "ffmpeg-free" <<<"$reqs"
+          grep -Fq "libX11" <<<"$recs"
+          grep -Fq "libXfixes" <<<"$recs"
+          grep -Fqx "curl" <<<"$sugs"
+          grep -Fqx "cups-client" <<<"$sugs"
+          grep -Fqx "tesseract-libs" <<<"$sugs"
 
           listing=$(rpm -qlp "$rpm_pkg")
           ! grep -E '\.(js|py)$|AGENTS\.md$|feature-contracts\.md$' <<<"$listing"
+          ! grep -Ex '/usr/(libexec|share/(applications|icons(/hicolor(/scalable(/apps)?)?)?|licenses))' <<<"$listing"
 
           # Fedora rpmbuild strips .comment/.note sections via brp-strip-comment-note
           # while preserving the ELF GNU Build ID; verify Build ID parity and execution.

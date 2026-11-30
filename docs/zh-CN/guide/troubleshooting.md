@@ -43,7 +43,7 @@ clivuu restart             # 保存当前贴图和配置并重启 clivuu-desktop
 
 ## OCR 或条码识别找不到工具或无结果
 
-- **OCR 报错**：前往 `首选项 -> 文字识别` 查看运行时状态、模型安装情况与报错信息。内置 `PP-OCRv5` 需要 C API v17+ 版本的 ONNX Runtime（`libonnxruntime`）及用于下载的 `curl`（离线环境可设置 `ocr-download-mirror`、手动放入模型/运行时目录，或用环境变量覆盖路径）。若切换为 **System Tesseract** 引擎，请确认已安装 `libtesseract5`（Tesseract 库）与对应 `.traineddata` 语言包（自定义目录请设置 `$TESSDATA_PREFIX` 后在 `首选项 -> 文字识别` 重新扫描）。
+- **OCR 报错**：前往 `首选项 -> 文字识别` 查看运行时状态、模型安装情况与报错信息。内置 `PP-OCRv5` 需要 C API v17+ 版本的 ONNX Runtime（`libonnxruntime`）及用于下载的 `curl`（离线环境可设置 `ocr-download-mirror`、手动放入模型/运行时目录，或用环境变量覆盖路径）。若切换为 **System Tesseract** 引擎，请确认已安装 `libtesseract5`（Fedora 为 `tesseract-libs`）与对应 `.traineddata` 语言包（自定义目录请设置 `$TESSDATA_PREFIX` 后在 `首选项 -> 文字识别` 重新扫描）。
 - **离线条码解码测试**：可运行 `clivuu worker barcode --input /path/to/code.png` 独立测试 `rxing` 离线解码，无需启动桌面服务。
 
 ## 录屏提前停止或导出失败

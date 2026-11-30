@@ -4,6 +4,11 @@ from pathlib import Path
 from PIL import Image
 
 
+def _rgba_pixels(image):
+    raw = image.tobytes()
+    return zip(raw[0::4], raw[1::4], raw[2::4], raw[3::4])
+
+
 def compare(directory):
     directory = Path(directory)
     reference = json.loads((directory / 'reference-toolbar-gallery.json').read_text())
@@ -41,7 +46,7 @@ def compare(directory):
                     results.append(result)
                     continue
                 different, maximum, heat = 0, 0, []
-                for p, q in zip(a.get_flattened_data(), b.get_flattened_data()):
+                for p, q in zip(_rgba_pixels(a), _rgba_pixels(b)):
                     # Hidden RGB in fully transparent pixels has no visual value.
                     premultiplied = lambda v: tuple((c * v[3] + 127) // 255 for c in v[:3]) + (v[3],)
                     error = max(abs(x - y) for x, y in zip(premultiplied(p), premultiplied(q)))

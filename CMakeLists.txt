@@ -74,12 +74,13 @@ set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_DEBIAN_PACKAGE_RELEASE "${CLIVUU_PACKAGE_RELEASE}")
 set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "${CLIVUU_DEB_ARCH}")
 set(CPACK_DEBIAN_PACKAGE_SECTION graphics)
+set(CPACK_DEBIAN_PACKAGE_CONTROL_STRICT_PERMISSION ON)
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), libgstreamer1.0-0 (>= 1.20), libgtk4-layer-shell0, gstreamer1.0-pipewire, gstreamer1.0-pulseaudio, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, xdg-desktop-portal, ffmpeg")
-set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "xwayland, pipewire-pulse | pulseaudio")
-set(CPACK_DEBIAN_PACKAGE_SUGGESTS "libtesseract5, tesseract-ocr-eng, zbar-tools")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "xwayland, pipewire-pulse | pulseaudio, libx11-6, libxfixes3")
+set(CPACK_DEBIAN_PACKAGE_SUGGESTS "curl, cups-client, libtesseract5, tesseract-ocr-eng, zbar-tools")
 
-# Fedora package names; ELF requirements remain enabled for the actual build.
+# Fedora/RPM package names; ELF requirements remain enabled for the actual build.
 set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
 set(CPACK_RPM_PACKAGE_RELEASE "${CLIVUU_PACKAGE_RELEASE}")
 set(CPACK_RPM_PACKAGE_ARCHITECTURE "${CLIVUU_ARCH}")
@@ -87,11 +88,26 @@ set(CPACK_RPM_PACKAGE_LICENSE GPL-3.0-or-later)
 set(CPACK_RPM_PACKAGE_GROUP Applications/Graphics)
 set(CPACK_RPM_PACKAGE_AUTOREQ ON)
 set(CPACK_RPM_PACKAGE_RELOCATABLE OFF)
-set(CPACK_RPM_PACKAGE_REQUIRES "gtk4 >= 4.14, libadwaita >= 1.5, gstreamer1 >= 1.20, gtk4-layer-shell, pipewire-gstreamer, gstreamer1-plugins-base, gstreamer1-plugins-good, xdg-desktop-portal, ffmpeg-free")
-set(CPACK_RPM_PACKAGE_RECOMMENDS "xorg-x11-server-Xwayland, (pipewire-pulseaudio or pulseaudio)")
-set(CPACK_RPM_PACKAGE_SUGGESTS "tesseract, tesseract-langpack-eng, zbar")
+set(CPACK_RPM_PACKAGE_REQUIRES "gtk4 >= 4.14, libadwaita >= 1.5, gstreamer1 >= 1.20, gtk4-layer-shell, pipewire-gstreamer, gstreamer1-plugins-base, gstreamer1-plugins-good, xdg-desktop-portal, (ffmpeg-free or ffmpeg)")
+set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
+  /usr/libexec
+  /usr/share/applications
+  /usr/share/icons
+  /usr/share/icons/hicolor
+  /usr/share/icons/hicolor/scalable
+  /usr/share/icons/hicolor/scalable/apps
+  /usr/share/licenses
+)
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/rpm-tmp")
-set(CPACK_RPM_SPEC_MORE_DEFINE "%define _tmppath ${CMAKE_CURRENT_BINARY_DIR}/rpm-tmp")
+# Emit weak dependency headers directly in the spec preamble: CMake < 4.1 lacks
+# CPACK_RPM_PACKAGE_RECOMMENDS, and CPackRPM's no-arg `rpm --suggests` probe fails on
+# Debian/Ubuntu hosts (exiting 1) and strips CPACK_RPM_PACKAGE_SUGGESTS even though
+# rpmbuild 4.14+ supports both tags natively.
+string(JOIN "\n" CPACK_RPM_SPEC_MORE_DEFINE
+  "%define _tmppath ${CMAKE_CURRENT_BINARY_DIR}/rpm-tmp"
+  "Recommends: xorg-x11-server-Xwayland, (pipewire-pulseaudio or pulseaudio), libX11, libXfixes"
+  "Suggests: curl, cups-client, tesseract-libs, tesseract-langpack-eng, zbar"
+)
 
 configure_file(packaging/AppImage.cmake.in AppImage.cmake @ONLY)
 set(CPACK_EXTERNAL_ENABLE_STAGING ON)

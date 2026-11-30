@@ -43,7 +43,7 @@ clivuu restart             # Persists closed pins/config and restarts clivuu-des
 
 ## Missing OCR or Barcode Results
 
-- **OCR error**: open `Preferences -> OCR` to check runtime status, installed models, and error details. Built-in `PP-OCRv5` requires an ONNX Runtime (`libonnxruntime`) C API v17+ library and `curl` for downloads (set `ocr-download-mirror`, place files manually in the offline runtime/model directories, or override paths with environment variables). When using **System Tesseract**, install `libtesseract5` (`tesseract`), install matching `.traineddata` language packs (set `$TESSDATA_PREFIX` if custom), and rescan in `Preferences -> OCR`.
+- **OCR error**: open `Preferences -> OCR` to check runtime status, installed models, and error details. Built-in `PP-OCRv5` requires an ONNX Runtime (`libonnxruntime`) C API v17+ library and `curl` for downloads (set `ocr-download-mirror`, place files manually in the offline runtime/model directories, or override paths with environment variables). When using **System Tesseract**, install `libtesseract5` (`tesseract-libs` on Fedora), install matching `.traineddata` language packs (set `$TESSDATA_PREFIX` if custom), and rescan in `Preferences -> OCR`.
 - **Barcode scanning**: run `clivuu worker barcode --input /path/to/code.png` to verify `rxing` barcode decoding offline without the desktop service.
 
 ## Recording Stops Early or Fails on Export

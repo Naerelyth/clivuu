@@ -86,8 +86,13 @@ def main():
             run('cpack', '--config', config, '-G', 'DEB')
             deb, = output.glob('*.deb')
             requirements = run('dpkg-deb', '-f', str(deb), 'Depends')
-            assert 'libgtk-4-1 (>= 4.14)' in requirements
+            recommends = run('dpkg-deb', '-f', str(deb), 'Recommends')
+            suggests = run('dpkg-deb', '-f', str(deb), 'Suggests')
+            assert 'libgtk-4-1 (>= 4.14)' in requirements and 'ffmpeg' in requirements
             assert 'gstreamer1.0-pipewire' in requirements and 'libgtk4-layer-shell0' in requirements
+            assert 'xwayland' in recommends and 'libx11-6' in recommends and 'libxfixes3' in recommends
+            for pkg in ('curl', 'cups-client', 'libtesseract5', 'zbar-tools'):
+                assert pkg in suggests
             if list(Path('/var/lib/dpkg/info').glob('libc6*.shlibs')):
                 assert 'libc6' in requirements
             else:
@@ -101,11 +106,32 @@ def main():
             run('cpack', '--config', config, '-G', 'RPM')
             rpm, = output.glob('*.rpm')
             requirements = run('rpm', '-qp', '--requires', str(rpm))
+            recommends = run('rpm', '-qp', '--recommends', str(rpm))
+            suggests = run('rpm', '-qp', '--suggests', str(rpm))
+            req_lines = set(requirements.splitlines())
+            suggest_lines = set(suggests.splitlines())
             assert 'libc.so.6' in requirements and 'gtk4 >= 4.14' in requirements
             assert 'pipewire-gstreamer' in requirements and 'gtk4-layer-shell' in requirements
+            assert '(ffmpeg-free or ffmpeg)' in req_lines and 'ffmpeg-free' not in req_lines
+            assert 'xorg-x11-server-Xwayland' in recommends and 'libX11' in recommends and 'libXfixes' in recommends
+            for pkg in ('curl', 'cups-client', 'tesseract-libs', 'zbar'):
+                assert pkg in suggest_lines
+            assert 'tesseract' not in suggest_lines
             listing = run('rpm', '-qlp', str(rpm))
-            assert '/usr/bin/clivuu\n' in listing and '/usr/libexec/clivuu-desktop\n' in listing
-            assert '/usr/share/doc/clivuu/README.zh-CN.md\n' in listing
+            listed_paths = set(listing.splitlines())
+            assert '/usr/bin/clivuu' in listed_paths and '/usr/libexec/clivuu-desktop' in listed_paths
+            assert '/usr/share/clivuu' in listed_paths and '/usr/share/licenses/clivuu' in listed_paths
+            assert '/usr/share/doc/clivuu/README.zh-CN.md' in listed_paths
+            for system_dir in (
+                '/usr/libexec',
+                '/usr/share/applications',
+                '/usr/share/icons',
+                '/usr/share/icons/hicolor',
+                '/usr/share/icons/hicolor/scalable',
+                '/usr/share/icons/hicolor/scalable/apps',
+                '/usr/share/licenses',
+            ):
+                assert system_dir not in listed_paths, f'RPM must not claim system directory {system_dir}'
             assert '.js\n' not in listing and '.py\n' not in listing
             if shutil.which('rpm2cpio') and shutil.which('cpio'):
                 extracted = work / 'rpm'
