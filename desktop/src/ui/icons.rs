@@ -3,7 +3,7 @@
 use gtk::{cairo, prelude::*};
 fn line(c: &cairo::Context, p: &[f64]) {
     c.move_to(p[0], p[1]);
-    for p in p[2..].chunks_exact(2) {
+    for p in p[2..].as_chunks::<2>().0 {
         c.line_to(p[0], p[1]);
     }
 }
@@ -536,15 +536,25 @@ mod tests {
             let ellipse = render_icon_scaled("fill-ellipse", scale);
             assert_ne!(rect, ellipse);
             // Every pixel of the 4:3 physical stipple lands on exact integer device pixels (alpha 0 or 255).
-            for px in rect.chunks_exact(4) {
+            for px in rect.as_chunks::<4>().0 {
                 assert!(px[3] == 0 || px[3] == 255);
             }
             let rw = (16 * scale) as usize;
             let rh = (12 * scale) as usize;
-            let lit_rect = rect.chunks_exact(4).filter(|p| p[3] == 255).count();
+            let lit_rect = rect
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] == 255)
+                .count();
             assert_eq!(lit_rect, rw * rh / 2);
             // Elliptical stipple clips corners while preserving dense interior physical lattice pixels.
-            let lit_ellipse = ellipse.chunks_exact(4).filter(|p| p[3] > 0).count();
+            let lit_ellipse = ellipse
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] > 0)
+                .count();
             assert!(lit_ellipse > lit_rect / 2 && lit_ellipse < lit_rect);
             // Top-left pixel of the centered 16x12 box (`ox = 1*scale`, `oy = 3*scale`) is lit in rect
             // (`(px + py) % 2 == 0`) and clipped outside the ellipse.

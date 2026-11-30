@@ -5,6 +5,8 @@ PACKAGE_BUILD_DIR ?= /tmp/clivuu-package
 PACKAGE_OUTPUT ?= /tmp/clivuu-dist
 APPIMAGETOOL ?= appimagetool
 APPIMAGE_RUNTIME ?=
+APPIMAGE_BUNDLE_DEPS ?= ON
+APPIMAGE_EXTRA_LIB_DIRS ?=
 
 .PHONY: build test check package-configure package deb rpm appimage
 build:
@@ -30,7 +32,9 @@ package-configure: build
 		-DCLIVUU_PACKAGE_OUTPUT="$(PACKAGE_OUTPUT)" \
 		-DCLIVUU_PACKAGE_CONTACT="$(PACKAGER)" \
 		-DCLIVUU_APPIMAGETOOL="$(APPIMAGETOOL)" \
-		-DCLIVUU_APPIMAGE_RUNTIME="$(APPIMAGE_RUNTIME)"
+		-DCLIVUU_APPIMAGE_RUNTIME="$(APPIMAGE_RUNTIME)" \
+		-DCLIVUU_APPIMAGE_BUNDLE_DEPS="$(APPIMAGE_BUNDLE_DEPS)" \
+		-DCLIVUU_APPIMAGE_EXTRA_LIB_DIRS="$(APPIMAGE_EXTRA_LIB_DIRS)"
 
 package: package-configure
 	cpack --config "$(PACKAGE_BUILD_DIR)/CPackConfig.cmake" -G TGZ

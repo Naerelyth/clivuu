@@ -14,6 +14,8 @@ set(CLIVUU_PACKAGE_CONTACT "$ENV{PACKAGER}" CACHE STRING "Package maintainer nam
 set(CLIVUU_PACKAGE_RELEASE "1" CACHE STRING "Distribution package revision")
 set(CLIVUU_APPIMAGETOOL "appimagetool" CACHE STRING "Official AppImage builder")
 set(CLIVUU_APPIMAGE_RUNTIME "" CACHE FILEPATH "Locally supplied type-2 AppImage runtime")
+option(CLIVUU_APPIMAGE_BUNDLE_DEPS "Bundle non-system GTK4, libadwaita, layer-shell, and GStreamer runtime dependencies into AppImage" ON)
+set(CLIVUU_APPIMAGE_EXTRA_LIB_DIRS "" CACHE STRING "Extra colon-separated library directories for AppImage bundling")
 foreach(output CLIVUU_CARGO_TARGET_DIR CLIVUU_PACKAGE_OUTPUT)
   cmake_path(ABSOLUTE_PATH ${output} NORMALIZE OUTPUT_VARIABLE resolved)
   if(NOT resolved MATCHES "^/tmp/")

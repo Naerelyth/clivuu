@@ -487,8 +487,10 @@ mod tests {
             "-",
         ]);
         let samples = bytes
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| f32::from_le_bytes(b) as f64)
             .collect::<Vec<_>>();
         let samples = &samples[4800..samples.len().min(43200)];
         let (sin, cos) = samples.iter().enumerate().fold((0., 0.), |(a, b), (n, x)| {
@@ -573,8 +575,10 @@ mod tests {
             "-",
         ]);
         let samples = bytes
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| f32::from_le_bytes(b) as f64)
             .collect::<Vec<_>>();
         let rms = |a: usize, b: usize| {
             (samples[a..b].iter().map(|v| v * v).sum::<f64>() / (b - a) as f64).sqrt()

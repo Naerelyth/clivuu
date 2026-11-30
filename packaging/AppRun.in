@@ -2,7 +2,8 @@
 set -eu
 
 # The CLI may start the long-lived native desktop service. Both executables
-# must outlive the AppImage mount, which disappears when this launcher exits.
+# and any bundled libraries/plugins must outlive the AppImage mount, which
+# disappears when this launcher exits.
 app_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 payload="$app_dir/usr"
 user_id=$(id -u)
@@ -27,6 +28,15 @@ if [ ! -f "$cache/.ready" ]; then
     staging=$(mktemp -d "$cache_base/.staging.XXXXXX")
     trap 'rm -rf -- "$staging"' EXIT HUP INT TERM
     cp -a -- "$payload/." "$staging/"
+    if [ -f "$staging/lib/gdk-pixbuf-2.0/loaders.cache.in" ]; then
+        CLIVUU_CACHE_DIR="$cache" awk '{
+            while ((i = index($0, "__CLIVUU_APPDIR__")) > 0) {
+                $0 = substr($0, 1, i - 1) ENVIRON["CLIVUU_CACHE_DIR"] substr($0, i + 17)
+            }
+            print
+        }' "$staging/lib/gdk-pixbuf-2.0/loaders.cache.in" \
+            > "$staging/lib/gdk-pixbuf-2.0/loaders.cache"
+    fi
     chmod 700 -- "$staging"
     : > "$staging/.ready"
     # Concurrent launches may have already published the same immutable tree.
@@ -34,4 +44,32 @@ if [ ! -f "$cache/.ready" ]; then
     rm -rf -- "$staging"
     trap - EXIT HUP INT TERM
 fi
+
+export CLIVUU_APPIMAGE_ROOT="$cache"
+if [ -f "$cache/share/glib-2.0/schemas/gschemas.compiled" ]; then
+    export GSETTINGS_SCHEMA_DIR="$cache/share/glib-2.0/schemas"
+fi
+if [ -f "$cache/lib/gdk-pixbuf-2.0/loaders.cache" ]; then
+    export GDK_PIXBUF_MODULE_FILE="$cache/lib/gdk-pixbuf-2.0/loaders.cache"
+fi
+if [ -d "$cache/lib/gio/modules" ]; then
+    export GIO_MODULE_DIR="$cache/lib/gio/modules"
+fi
+if [ -d "$cache/lib/gtk-4.0" ]; then
+    export GTK_PATH="$cache/lib/gtk-4.0"
+fi
+if [ -d "$cache/lib/gstreamer-1.0" ]; then
+    export GST_PLUGIN_SYSTEM_PATH_1_0="$cache/lib/gstreamer-1.0"
+    export GST_REGISTRY="$cache/gstreamer-1.0.registry"
+fi
+if [ -x "$cache/libexec/gstreamer-1.0/gst-plugin-scanner" ]; then
+    export GST_PLUGIN_SCANNER="$cache/libexec/gstreamer-1.0/gst-plugin-scanner"
+fi
+if [ -d "$cache/share/icons/Adwaita" ]; then
+    case ":${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:" in
+        *":$cache/share:"*) ;;
+        *) export XDG_DATA_DIRS="$cache/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" ;;
+    esac
+fi
+
 exec "$cache/bin/clivuu" "$@"

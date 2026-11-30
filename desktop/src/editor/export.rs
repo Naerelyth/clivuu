@@ -244,11 +244,11 @@ async fn frame_filtered(
             // GdkTexture explicitly implements Send+Sync in gdk-rs. Download has
             // no GTK widget state; the renderer and node remain on the main loop.
             frame.download(&mut pixels, width as usize * 4);
-            for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
+            for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 if i % 4096 == 0 {
                     token.check()?;
                 }
-                let argb = u32::from_ne_bytes(p.try_into().unwrap());
+                let argb = u32::from_ne_bytes(*p);
                 let a = argb >> 24;
                 if a == 255 {
                     p.copy_from_slice(&[(argb >> 16) as u8, (argb >> 8) as u8, argb as u8, 255]);

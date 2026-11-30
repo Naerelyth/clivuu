@@ -99,7 +99,7 @@ fn render_checks(window: &gtk::Window) -> Vec<serde_json::Value> {
         let mut bytes = vec![0; 32 * 32 * 4];
         frame.download(&mut bytes, 32 * 4);
         results.push(json!({"name":format!("{} cursor dot and rays have no black/white outline", if crosshair {"arrow"} else {"brush"}),
-            "passed":bytes.chunks_exact(4).all(|p| { let p = u32::from_ne_bytes(p.try_into().unwrap());
+            "passed":bytes.as_chunks::<4>().0.iter().all(|&p| { let p = u32::from_ne_bytes(p);
                 (p>>16)&255==255 && (p>>8)&255==p&255 }) && rendered_pixel(&node,20,16)==0xffffffff}));
     }
     for (style, name) in [

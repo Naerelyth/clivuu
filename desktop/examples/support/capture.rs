@@ -741,8 +741,10 @@ pub async fn annotation_crop_checks(window: &gtk::Window) -> Vec<Value> {
                     let expected = download(expected);
                     let actual = download(actual);
                     for (i, (e, a)) in expected
-                        .chunks_exact(4)
-                        .zip(actual.chunks_exact(4))
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(actual.as_chunks::<4>().0.iter())
                         .enumerate()
                     {
                         let err = e.iter().zip(a).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
@@ -888,7 +890,13 @@ pub async fn annotation_crop_checks(window: &gtk::Window) -> Vec<Value> {
                 capture_draw::overlay(&actual, &selection, &overlay_style, [0., 0.], viewport);
                 let exp = download(expected);
                 let act = download(actual);
-                for (idx, (a, b)) in exp.chunks_exact(4).zip(act.chunks_exact(4)).enumerate() {
+                for (idx, (a, b)) in exp
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(act.as_chunks::<4>().0.iter())
+                    .enumerate()
+                {
                     let err = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
                     if err > max_err {
                         max_err = err;

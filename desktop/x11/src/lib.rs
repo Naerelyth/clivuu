@@ -118,11 +118,10 @@ pub struct CursorImage {
 fn cursor_rgba(pixel: c_ulong) -> [u8; 4] {
     let alpha = ((pixel >> 24) & 255) as u32;
     let channel = |shift: u32| {
-        if alpha == 0 {
-            0
-        } else {
-            ((((pixel >> shift) & 255) as u32 * 255 + alpha / 2) / alpha).min(255) as u8
-        }
+        ((((pixel >> shift) & 255) as u32 * 255 + alpha / 2)
+            .checked_div(alpha)
+            .unwrap_or(0))
+        .min(255) as u8
     };
     [channel(16), channel(8), channel(0), alpha as u8]
 }

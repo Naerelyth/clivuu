@@ -1,0 +1,575 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish or update GitHub Release (only when triggered on a v* tag)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  PACKAGER: ${{ vars.CLIVUU_PACKAGER || 'Naerelyth <noreply@github.com>' }}
+
+jobs:
+  verify:
+    name: Verify & Test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Verify tag matches Cargo.toml version
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_ver=$(awk -F'"' '/^version = "[0-9]+\.[0-9]+\.[0-9]+"/ { print $2; exit }' Cargo.toml)
+          if [[ -z "$cargo_ver" ]]; then
+            echo "::error::Failed to parse workspace version X.Y.Z from Cargo.toml"
+            exit 1
+          fi
+          echo "Workspace version: ${cargo_ver}"
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            raw_tag="${GITHUB_REF_NAME#v}"
+            base_tag="${raw_tag%%-*}"
+            if [[ "$base_tag" != "$cargo_ver" ]]; then
+              echo "::error::Git tag '${GITHUB_REF_NAME}' (base '${base_tag}') does not match Cargo.toml version '${cargo_ver}'"
+              exit 1
+            fi
+          fi
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            cmake \
+            dpkg-dev \
+            dbus \
+            dbus-bin \
+            dbus-daemon \
+            gjs \
+            python3-pil \
+            ffmpeg \
+            fonts-dejavu-core \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-verify-x86_64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-verify-x86_64-
+
+      - name: Run formatting and Clippy checks
+        run: make check
+
+      - name: Run workspace unit and repository tests
+        run: |
+          cargo build --locked
+          cargo test --workspace --locked -- --test-threads=1
+          node tests/i18n.mjs
+          GIO_USE_VFS=local dbus-run-session -- gjs -m tests/cli-readiness.js /tmp/clivuu-target/debug/clivuu
+          python3 -B tests/config.py
+          python3 -B tests/package_native.py
+          python3 -B tests/documentation.py
+          python3 -B tests/toolbar_parity_test.py
+
+  package-ubuntu:
+    name: Package DEB / AppImage / TGZ (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            deb_arch: amd64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            deb_arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Ubuntu build, runtime, and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            binutils \
+            pkg-config \
+            cmake \
+            meson \
+            ninja-build \
+            dpkg-dev \
+            file \
+            patchelf \
+            librsvg2-bin \
+            librsvg2-common \
+            libglib2.0-bin \
+            adwaita-icon-theme \
+            desktop-file-utils \
+            dbus \
+            dbus-bin \
+            dbus-daemon \
+            gjs \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libgstreamer1.0-dev \
+            libgstreamer-plugins-base1.0-dev \
+            libwayland-dev \
+            libwayland-bin \
+            wayland-protocols \
+            gstreamer1.0-plugins-base \
+            gstreamer1.0-plugins-good \
+            gstreamer1.0-pipewire \
+            gstreamer1.0-pulseaudio
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-ubuntu-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-ubuntu-${{ matrix.arch }}-
+
+      - name: Build gtk4-layer-shell for AppImage bundling (${{ matrix.arch }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/clivuu-layer-shell /tmp/clivuu-layer-shell-src /tmp/clivuu-layer-shell-build
+          mkdir -p /tmp/clivuu-layer-shell-src
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/wmww/gtk4-layer-shell/archive/refs/tags/v1.3.0.tar.gz" \
+            | tar -xz --strip-components=1 -C /tmp/clivuu-layer-shell-src
+          meson setup /tmp/clivuu-layer-shell-build /tmp/clivuu-layer-shell-src \
+            --prefix=/tmp/clivuu-layer-shell \
+            --libdir=lib \
+            -Dexamples=false \
+            -Ddocs=false \
+            -Dtests=false \
+            -Dintrospection=false \
+            -Dvapi=false
+          ninja -C /tmp/clivuu-layer-shell-build install
+          test -f /tmp/clivuu-layer-shell/lib/libgtk4-layer-shell.so.0
+          rm -rf /tmp/clivuu-layer-shell-src /tmp/clivuu-layer-shell-build
+
+      - name: Stage official AppImage tools (${{ matrix.arch }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/clivuu-appimage-tools
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.arch }}.AppImage" \
+            -o /tmp/clivuu-appimage-tools/appimagetool
+          chmod +x /tmp/clivuu-appimage-tools/appimagetool
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-${{ matrix.arch }}" \
+            -o "/tmp/clivuu-appimage-tools/runtime-${{ matrix.arch }}"
+          test -s "/tmp/clivuu-appimage-tools/runtime-${{ matrix.arch }}"
+
+      - name: Build TGZ, DEB, and self-contained AppImage packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/clivuu-package /tmp/clivuu-dist
+          make -j1 package deb appimage \
+            CARGO_TARGET_DIR=/tmp/clivuu-target \
+            PACKAGE_BUILD_DIR=/tmp/clivuu-package \
+            PACKAGE_OUTPUT=/tmp/clivuu-dist \
+            PACKAGER="$PACKAGER" \
+            APPIMAGETOOL=/tmp/clivuu-appimage-tools/appimagetool \
+            APPIMAGE_RUNTIME="/tmp/clivuu-appimage-tools/runtime-${{ matrix.arch }}" \
+            APPIMAGE_BUNDLE_DEPS=ON \
+            APPIMAGE_EXTRA_LIB_DIRS=/tmp/clivuu-layer-shell/lib
+
+      - name: Verify DEB, AppImage, and TGZ payloads
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver=$(awk -F'"' '/^version = "[0-9]+\.[0-9]+\.[0-9]+"/ { print $2; exit }' Cargo.toml)
+          arch="${{ matrix.arch }}"
+          deb_arch="${{ matrix.deb_arch }}"
+
+          tgz="/tmp/clivuu-dist/clivuu-${ver}-linux-${arch}.tar.gz"
+          deb="/tmp/clivuu-dist/clivuu_${ver}-1_${deb_arch}.deb"
+          appimage="/tmp/clivuu-dist/clivuu-${ver}-${arch}.AppImage"
+
+          for pkg in "$tgz" "$deb" "$appimage"; do
+            test -f "$pkg"
+          done
+          ls -lh "$tgz" "$deb" "$appimage"
+
+          python3 -B tests/package_native.py \
+            --appimagetool /tmp/clivuu-appimage-tools/appimagetool \
+            --appimage-runtime "/tmp/clivuu-appimage-tools/runtime-${arch}"
+
+          depends=$(dpkg-deb -f "$deb" Depends)
+          echo "DEB Depends (${deb_arch}): ${depends}"
+          grep -Fq "libc6" <<<"$depends"
+          grep -Fq "libgtk-4-1 (>= 4.14)" <<<"$depends"
+
+          build_id() {
+            readelf -n "$1" | awk '/Build ID:/ { print $3; exit }'
+          }
+
+          verify_dir=$(mktemp -d /tmp/clivuu-verify-XXXXXX)
+          trap 'rm -rf "$verify_dir"' EXIT
+
+          mkdir -p "$verify_dir/tgz" "$verify_dir/deb" "$verify_dir/appimage"
+          tar -xzf "$tgz" -C "$verify_dir/tgz"
+          tgz_root=$(find "$verify_dir/tgz" -mindepth 1 -maxdepth 1 -type d -print -quit)
+          cmp -s /tmp/clivuu-target/release/clivuu "$tgz_root/usr/bin/clivuu"
+          cmp -s /tmp/clivuu-target/release/clivuu-desktop "$tgz_root/usr/libexec/clivuu-desktop"
+
+          dpkg-deb -x "$deb" "$verify_dir/deb"
+          cmp -s /tmp/clivuu-target/release/clivuu "$verify_dir/deb/usr/bin/clivuu"
+          cmp -s /tmp/clivuu-target/release/clivuu-desktop "$verify_dir/deb/usr/libexec/clivuu-desktop"
+          ! find "$verify_dir/deb" \( -name '*.js' -o -name '*.py' -o -name 'AGENTS.md' -o -name 'feature-contracts.md' \) | grep .
+
+          (
+            cd "$verify_dir/appimage"
+            APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --appimage-extract >/dev/null
+          )
+          sq="$verify_dir/appimage/squashfs-root"
+          cmp -s /tmp/clivuu-target/release/clivuu "$sq/usr/bin/clivuu"
+          src_desktop_id=$(build_id /tmp/clivuu-target/release/clivuu-desktop)
+          app_desktop_id=$(build_id "$sq/usr/libexec/clivuu-desktop")
+          test -n "$src_desktop_id"
+          test "$src_desktop_id" = "$app_desktop_id"
+          ! find "$sq" \( -name '*.js' -o -name '*.py' -o -name 'AGENTS.md' -o -name 'feature-contracts.md' \) | grep .
+
+          file -L "$sq/.DirIcon" | grep -qi "PNG image data"
+          grep -Fq "__CLIVUU_APPDIR__/lib/gdk-pixbuf-2.0/loaders/" "$sq/usr/lib/gdk-pixbuf-2.0/loaders.cache.in"
+          grep -Fq "__CLIVUU_APPDIR__" "$sq/AppRun"
+
+          for required in \
+            usr/lib/libgtk-4.so.1 \
+            usr/lib/libadwaita-1.so.0 \
+            usr/lib/libgtk4-layer-shell.so.0 \
+            usr/lib/libgstreamer-1.0.so.0 \
+            usr/lib/gstreamer-1.0/libgstcoreelements.so \
+            usr/lib/gstreamer-1.0/libgstvpx.so \
+            usr/lib/gstreamer-1.0/libgstmatroska.so \
+            usr/lib/gstreamer-1.0/libgstflac.so \
+            usr/lib/gstreamer-1.0/libgstaudioparsers.so \
+            usr/lib/gstreamer-1.0/libgstaudiofx.so \
+            usr/lib/gstreamer-1.0/libgstpipewire.so \
+            usr/lib/gstreamer-1.0/libgstpulseaudio.so \
+            usr/libexec/gstreamer-1.0/gst-plugin-scanner \
+            usr/lib/gdk-pixbuf-2.0/loaders.cache.in \
+            usr/share/glib-2.0/schemas/gschemas.compiled \
+            usr/share/icons/Adwaita/symbolic; do
+            test -e "$sq/$required" || { echo "::error::Missing bundled AppImage payload: $required"; exit 1; }
+          done
+
+          for excluded in \
+            libc.so.6 \
+            libGL.so.1 \
+            libEGL.so.1 \
+            libvulkan.so.1 \
+            libwayland-client.so.0 \
+            libX11.so.6 \
+            libpipewire-0.3.so.0; do
+            test ! -e "$sq/usr/lib/$excluded" || { echo "::error::Excluded host library must not be bundled: $excluded"; exit 1; }
+          done
+
+          ldd_out=$(ldd "$sq/usr/libexec/clivuu-desktop")
+          ! grep -Fq "not found" <<<"$ldd_out"
+          grep -Eq "${sq}/usr/(libexec/\.\./)?lib/libgtk-4\.so\.1" <<<"$ldd_out"
+          grep -Eq "${sq}/usr/(libexec/\.\./)?lib/libadwaita-1\.so\.0" <<<"$ldd_out"
+          grep -Eq "${sq}/usr/(libexec/\.\./)?lib/libgstreamer-1\.0\.so\.0" <<<"$ldd_out"
+
+          runtime_dir="$verify_dir/runtime"
+          mkdir -p -m 0700 "$runtime_dir"
+          HOME="$runtime_dir" \
+          XDG_RUNTIME_DIR="$runtime_dir" \
+          XDG_CONFIG_HOME="$runtime_dir/config" \
+          XDG_DATA_HOME="$runtime_dir/data" \
+          GIO_USE_VFS=local \
+          APPIMAGE_EXTRACT_AND_RUN=1 \
+            dbus-run-session -- gjs -m tests/cli-readiness.js "$appimage"
+
+          out="${RUNNER_TEMP}/artifacts"
+          mkdir -p "$out"
+          cp -v "$tgz" "$deb" "$appimage" "$out/"
+          {
+            echo "tgz_path=${out}/$(basename "$tgz")"
+            echo "deb_path=${out}/$(basename "$deb")"
+            echo "appimage_path=${out}/$(basename "$appimage")"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload DEB package (${{ matrix.deb_arch }})
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.verify.outputs.deb_path }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload AppImage package (${{ matrix.arch }})
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.verify.outputs.appimage_path }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload TGZ archive (${{ matrix.arch }})
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.verify.outputs.tgz_path }}
+          archive: false
+          if-no-files-found: error
+
+  package-rpm:
+    name: Package RPM (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-fedora-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-fedora-${{ matrix.arch }}-
+
+      - name: Build and verify RPM in Fedora container (${{ matrix.arch }})
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git" "${RUNNER_TEMP}/artifacts"
+          docker run --rm -i \
+            -e CARGO_INCREMENTAL=0 \
+            -e CARGO_TERM_COLOR=always \
+            -e PACKAGER="$PACKAGER" \
+            -e EXPECTED_ARCH="${{ matrix.arch }}" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/work:ro" \
+            -v "$HOME/.cargo/registry:/root/.cargo/registry" \
+            -v "$HOME/.cargo/git:/root/.cargo/git" \
+            -v "${RUNNER_TEMP}/artifacts:/out" \
+            registry.fedoraproject.org/fedora:44 \
+            bash -euxo pipefail <<'EOF'
+          dnf install -y --allowerasing --setopt=install_weak_deps=False \
+            binutils \
+            coreutils \
+            gcc \
+            make \
+            cmake \
+            rpm \
+            rpm-build \
+            cpio \
+            findutils \
+            tar \
+            xz \
+            pkgconf-pkg-config \
+            python3 \
+            gtk4-devel \
+            libadwaita-devel \
+            gstreamer1-devel \
+            gstreamer1-plugins-base-devel
+
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 5 --retry-all-errors https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain stable
+          export PATH="/root/.cargo/bin:${PATH}"
+
+          make -C /work rpm \
+            CARGO_TARGET_DIR=/tmp/clivuu-target \
+            PACKAGE_BUILD_DIR=/tmp/clivuu-package \
+            PACKAGE_OUTPUT=/tmp/clivuu-dist \
+            PACKAGER="$PACKAGER"
+
+          python3 -B /work/tests/package_native.py
+
+          ver=$(awk -F'"' '/^version = "[0-9]+\.[0-9]+\.[0-9]+"/ { print $2; exit }' /work/Cargo.toml)
+          rpm_pkg="/tmp/clivuu-dist/clivuu-${ver}-1.${EXPECTED_ARCH}.rpm"
+          test -f "$rpm_pkg"
+
+          reqs=$(rpm -qp --requires "$rpm_pkg")
+          grep -Fq "libc.so.6" <<<"$reqs"
+          grep -Fq "gtk4 >= 4.14" <<<"$reqs"
+          grep -Fq "pipewire-gstreamer" <<<"$reqs"
+          grep -Fq "gtk4-layer-shell" <<<"$reqs"
+
+          listing=$(rpm -qlp "$rpm_pkg")
+          ! grep -E '\.(js|py)$|AGENTS\.md$|feature-contracts\.md$' <<<"$listing"
+
+          # Fedora rpmbuild strips .comment/.note sections via brp-strip-comment-note
+          # while preserving the ELF GNU Build ID; verify Build ID parity and execution.
+          build_id() {
+            readelf -n "$1" | awk '/Build ID:/ { print $3; exit }'
+          }
+
+          verify_dir=$(mktemp -d /tmp/clivuu-rpm-verify-XXXXXX)
+          rpm2cpio "$rpm_pkg" > "$verify_dir/payload.cpio"
+          (cd "$verify_dir" && cpio -id --quiet --no-absolute-filenames < payload.cpio)
+          for pair in \
+            "/tmp/clivuu-target/release/clivuu:$verify_dir/usr/bin/clivuu" \
+            "/tmp/clivuu-target/release/clivuu-desktop:$verify_dir/usr/libexec/clivuu-desktop"; do
+            src="${pair%%:*}"
+            dst="${pair#*:}"
+            src_id=$(build_id "$src")
+            dst_id=$(build_id "$dst")
+            test -n "$src_id"
+            test "$src_id" = "$dst_id"
+          done
+          "$verify_dir/usr/bin/clivuu" --version
+          rm -rf "$verify_dir"
+
+          install -m 0644 -o "$HOST_UID" -g "$HOST_GID" "$rpm_pkg" "/out/$(basename "$rpm_pkg")"
+          EOF
+
+          rpm_file=$(find "${RUNNER_TEMP}/artifacts" -maxdepth 1 -type f -name '*.rpm' -print -quit)
+          test -n "$rpm_file"
+          echo "rpm_path=${rpm_file}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload RPM package (${{ matrix.arch }})
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.build.outputs.rpm_path }}
+          archive: false
+          if-no-files-found: error
+
+  release:
+    name: Assemble & Publish Release
+    needs: [verify, package-ubuntu, package-rpm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Download all built packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: clivuu*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify complete multi-arch matrix and generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver=$(awk -F'"' '/^version = "[0-9]+\.[0-9]+\.[0-9]+"/ { print $2; exit }' Cargo.toml)
+          expected=(
+            "clivuu_${ver}-1_amd64.deb"
+            "clivuu_${ver}-1_arm64.deb"
+            "clivuu-${ver}-1.x86_64.rpm"
+            "clivuu-${ver}-1.aarch64.rpm"
+            "clivuu-${ver}-x86_64.AppImage"
+            "clivuu-${ver}-aarch64.AppImage"
+            "clivuu-${ver}-linux-x86_64.tar.gz"
+            "clivuu-${ver}-linux-aarch64.tar.gz"
+          )
+
+          cd dist
+          chmod +x ./*.AppImage
+          for f in "${expected[@]}"; do
+            if [[ ! -s "$f" ]]; then
+              echo "::error::Missing or empty expected release artifact: $f"
+              exit 1
+            fi
+          done
+
+          actual_count=$(find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' | wc -l)
+          if [[ "$actual_count" -ne "${#expected[@]}" ]]; then
+            echo "::error::Unexpected file count in dist/ (${actual_count} != ${#expected[@]})"
+            ls -la
+            exit 1
+          fi
+
+          sha256sum "${expected[@]}" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+          {
+            echo "## Clivuu ${ver} Release Artifacts"
+            echo ""
+            echo "| File | Size | SHA-256 |"
+            echo "| --- | --- | --- |"
+            for f in "${expected[@]}"; do
+              size=$(du -h "$f" | cut -f1)
+              hash=$(awk -v target="$f" '$2 == target { print $1 }' SHA256SUMS.txt)
+              echo "| \`${f}\` | ${size} | \`${hash}\` |"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload SHA256SUMS.txt artifact
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/SHA256SUMS.txt
+          archive: false
+          if-no-files-found: error
+
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            flags=(--verify-tag --title "$tag" --generate-notes)
+            if [[ "$tag" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$tag" dist/* "${flags[@]}"
+          fi

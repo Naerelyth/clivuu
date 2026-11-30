@@ -71,8 +71,8 @@ make package                                        # Generates .tar.gz under /t
 make appimage APPIMAGE_RUNTIME=/path/to/runtime-x86_64
 ```
 
-`make appimage` stages `/usr` via CPack's External generator and invokes `appimagetool` (`APPIMAGETOOL` env override supported) paired with a locally supplied type-2 AppImage runtime (`APPIMAGE_RUNTIME`; the build never downloads runtimes automatically). Output directory defaults to `/tmp/clivuu-dist` (`PACKAGE_OUTPUT`).
+`make appimage` stages `/usr` via CPack's External generator, bundles non-system GTK 4, Libadwaita, `gtk4-layer-shell`, and GStreamer runtime libraries/plugins/schemas/icons with relative `RUNPATH`s (`CLIVUU_APPIMAGE_BUNDLE_DEPS=ON` by default; requires `patchelf`, plus `rsvg-convert` for a valid PNG `.DirIcon` and optional `APPIMAGE_EXTRA_LIB_DIRS`), and invokes `appimagetool` (`APPIMAGETOOL` env override supported) paired with a locally supplied type-2 AppImage runtime (`APPIMAGE_RUNTIME`; the build never downloads runtimes automatically). Output directory defaults to `/tmp/clivuu-dist` (`PACKAGE_OUTPUT`).
 
-Because AppImage runs as a mount, Clivuu's launcher keeps runtime execution decoupled from the mounted process so `clivuu` CLI calls can exit while `clivuu-desktop` stays running and restarts relaunch the external `.AppImage` path via `$APPIMAGE`. Verify GTK and GStreamer runtime availability on target systems since system libraries are not embedded inside the bundle.
+Because AppImage runs as a mount, Clivuu's launcher extracts its immutable payload into a private `$XDG_RUNTIME_DIR` cache so `clivuu` CLI calls can exit while `clivuu-desktop` stays running and restarts relaunch the external `.AppImage` path via `$APPIMAGE`. Core host libraries (`glibc`, Mesa/OpenGL/Vulkan/DRM, Wayland/X11, `fontconfig`/`freetype`, `libpipewire-0.3`) and external CLI tools (`ffmpeg`/`ffprobe`, `curl`, `lp`) remain host-provided without `LD_LIBRARY_PATH` pollution.
 
 See [Testing & Verification](testing.md) for package validation checks.

@@ -71,8 +71,8 @@ make package                                        # 在 /tmp/clivuu-dist 生�
 make appimage APPIMAGE_RUNTIME=/path/to/runtime-x86_64
 ```
 
-`make appimage` 经 CPack External 生成 `/usr` 目录树并调用 `appimagetool`（支持 `APPIMAGETOOL` 指定路径），构建过程要求在本地通过 `APPIMAGE_RUNTIME` 提供对应架构的 type-2 AppImage runtime（不自动联网下载）。生成目录默认为 `/tmp/clivuu-dist`（可通过 `PACKAGE_OUTPUT` 覆盖）。
+`make appimage` 经 CPack External 生成 `/usr` 目录树，默认内嵌非系统级 GTK 4、Libadwaita、`gtk4-layer-shell` 及 GStreamer 运行时库、插件、GSettings Schema 与 Adwaita 符号图标，并通过相对 `RUNPATH` 定位依赖（`CLIVUU_APPIMAGE_BUNDLE_DEPS=ON`，需安装 `patchelf` 与用于生成 PNG `.DirIcon` 的 `rsvg-convert`，可选 `APPIMAGE_EXTRA_LIB_DIRS`），随后调用 `appimagetool`（支持 `APPIMAGETOOL` 指定路径）与本地提供的对应架构 type-2 AppImage runtime（`APPIMAGE_RUNTIME`，不自动联网下载）完成封包。生成目录默认为 `/tmp/clivuu-dist`（可通过 `PACKAGE_OUTPUT` 覆盖）。
 
-由于 AppImage 以只读挂载运行，启动流程会将长驻服务进程运行环境与 CLI 单次调用解耦，并且执行重启时会通过 `$APPIMAGE` 重新拉起外部 `.AppImage` 文件本身。由于未内嵌系统 GTK 与 GStreamer 共享库，请确保目标桌面满足最低版本要求。
+由于 AppImage 以只读挂载运行，启动流程会将不可变载体解包至私有 `$XDG_RUNTIME_DIR` 缓存，使长驻服务进程运行环境与 CLI 单次调用解耦，且执行重启时会通过 `$APPIMAGE` 重新拉起外部 `.AppImage` 文件本身。底层宿主接口（`glibc`、Mesa/OpenGL/Vulkan/DRM、Wayland/X11、`fontconfig`/`freetype`、`libpipewire-0.3`）以及外部命令行工具（`ffmpeg`/`ffprobe`、`curl`、`lp`）继续使用宿主环境，且不会通过全局 `LD_LIBRARY_PATH` 污染子进程。
 
 打包校验流程见 [测试与验证](testing.md)。

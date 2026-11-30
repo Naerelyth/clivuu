@@ -138,7 +138,13 @@ fn daemon(
                         (w, h, stride, alpha, bits, channels),
                         (160, 80, 640, true, 8, 4)
                     );
-                    assert!(pixels.chunks_exact(4).all(|p| p == [36, 104, 172, 255]));
+                    assert!(
+                        pixels
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .all(|&p| p == [36, 104, 172, 255])
+                    );
                 } else {
                     assert!(!hints.contains_key("image-data"));
                 }

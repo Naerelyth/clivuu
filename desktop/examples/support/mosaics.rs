@@ -463,7 +463,7 @@ async fn brush_strength_checks(window: &gtk::Window) -> Vec<Value> {
         }));
         ready(&model).await;
         let strong = pixels(false);
-        result.push(json!({"name":format!("freehand {name} strength changes actual GSK pixels independently of brush coverage"),"passed":weak!=strong&&weak.chunks_exact(4).zip(strong.chunks_exact(4)).all(|(a,b)|a[3]==b[3])&&model.borrow().session().marks()[0].style.width==12.}));
+        result.push(json!({"name":format!("freehand {name} strength changes actual GSK pixels independently of brush coverage"),"passed":weak!=strong&&weak.as_chunks::<4>().0.iter().zip(strong.as_chunks::<4>().0.iter()).all(|(a,b)|a[3]==b[3])&&model.borrow().session().marks()[0].style.width==12.}));
         model.dispatch(Action::Style(StylePatch {
             width: Some(24.),
             ..Default::default()
@@ -481,7 +481,7 @@ async fn brush_strength_checks(window: &gtk::Window) -> Vec<Value> {
         model.dispatch(Action::End);
         ready(&model).await;
         let wide = pixels(false);
-        result.push(json!({"name":format!("next freehand {name} stroke uses new coverage while retaining strength and center sampling"),"passed":wide.chunks_exact(4).filter(|p|p[3]>0).count()>strong.chunks_exact(4).filter(|p|p[3]>0).count()&&wide[(32*64+32)*4..(32*64+32)*4+4]==strong[(32*64+32)*4..(32*64+32)*4+4]&&model.borrow().session().marks()[0].style.width==12.&&model.borrow().session().marks()[1].style.width==24.&&model.borrow().session().marks()[1].style.mosaic_level()==max}));
+        result.push(json!({"name":format!("next freehand {name} stroke uses new coverage while retaining strength and center sampling"),"passed":wide.as_chunks::<4>().0.iter().filter(|p|p[3]>0).count()>strong.as_chunks::<4>().0.iter().filter(|p|p[3]>0).count()&&wide[(32*64+32)*4..(32*64+32)*4+4]==strong[(32*64+32)*4..(32*64+32)*4+4]&&model.borrow().session().marks()[0].style.width==12.&&model.borrow().session().marks()[1].style.width==24.&&model.borrow().session().marks()[1].style.mosaic_level()==max}));
         let preview = pixels(true);
         // Export freezes the strong state, then the live session is undone.
         let scene = clivuu_desktop::editor::scene::Scene::new(model.clone(), &frozen.texture);

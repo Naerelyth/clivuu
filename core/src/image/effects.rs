@@ -175,7 +175,7 @@ impl Source {
             return Err(Error::Invalid);
         }
         let mut pixels = Vec::with_capacity(image.as_raw().len());
-        for (i, p) in image.as_raw().chunks_exact(4).enumerate() {
+        for (i, p) in image.as_raw().as_chunks::<4>().0.iter().enumerate() {
             if i % 2048 == 0 && cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -220,18 +220,18 @@ impl Tile {
     /// pixels directly without a lossy unpremultiply/re-premultiply cycle.
     pub fn rgba(&self) -> Vec<u8> {
         self.pixels
-            .chunks_exact(4)
-            .flat_map(|p| {
-                let argb = u32::from_ne_bytes(p.try_into().unwrap());
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|&p| {
+                let argb = u32::from_ne_bytes(p);
                 let a = (argb >> 24) & 255;
                 let c = |shift: u32| {
-                    if a == 0 {
-                        0
-                    } else {
-                        // Match Cairo's PNG conversion, including its byte
-                        // conversion of BEST-filter overshoot at alpha edges.
-                        ((((argb >> shift) & 255) * 255 + a / 2) / a) as u8
-                    }
+                    // Match Cairo's PNG conversion, including its byte
+                    // conversion of BEST-filter overshoot at alpha edges.
+                    (((argb >> shift) & 255) * 255 + a / 2)
+                        .checked_div(a)
+                        .unwrap_or(0) as u8
                 };
                 [c(16), c(8), c(0), a as u8]
             })
@@ -265,8 +265,10 @@ mod tests {
                 assert!(
                     rendered
                         .pixels
-                        .chunks_exact(4)
-                        .all(|p| p == &expected.pixels[..4]),
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|p| p.as_slice() == &expected.pixels[..4]),
                     "blur level {level} alpha {alpha} changed constant color/coverage: {:?}",
                     &rendered.pixels[..4]
                 );
@@ -481,7 +483,9 @@ mod strength_tests {
         let tile = render(&image, spec, || false).unwrap();
         for p in tile
             .pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .skip(6)
             .take(spec.width as usize - 12)
         {

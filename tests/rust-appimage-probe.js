@@ -58,10 +58,17 @@ export async function probe(observer) {
                 try { resolve(connection.call_finish(result).deep_unpack()[0]); } catch (e) { reject(e); }
             }));
         const executable = GLib.file_read_link(`/proc/${pid}/exe`);
+        const buildId = async path => {
+            const notes = await run(['readelf', '-n', path]);
+            return notes.match(/Build ID:\s*([0-9a-f]+)/i)?.[1] ?? null;
+        };
         const sha = path => GLib.compute_checksum_for_data(GLib.ChecksumType.SHA256, GLib.file_get_contents(path)[1]);
+        const releaseDesktop = '/tmp/clivuu-target/release/clivuu-desktop';
+        const sameBinary = sha(executable) === sha(releaseDesktop) ||
+            ((await buildId(executable)) !== null && (await buildId(executable)) === (await buildId(releaseDesktop)));
         check('AppRun retains the exact release service after its mount exits',
             executable.includes('/clivuu-appimage-') && executable.endsWith('/libexec/clivuu-desktop') &&
-            sha(executable) === sha('/tmp/clivuu-target/release/clivuu-desktop'));
+            sameBinary);
         const output = `${directory}/appimage-capture.png`;
         const result = await authorizeScreenshot(() => cli('snip', '--area', '100', '160', '320', '180', '-o', output));
         const image = GdkPixbuf.Pixbuf.new_from_file(output);

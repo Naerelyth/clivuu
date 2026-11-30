@@ -65,7 +65,8 @@ def main():
                      '-DCLIVUU_PACKAGE_CONTACT=Packaging Test <packaging@example.invalid>']
         if args.appimage_runtime:
             configure += [f'-DCLIVUU_APPIMAGE_RUNTIME={args.appimage_runtime.resolve()}',
-                          f'-DCLIVUU_APPIMAGETOOL={args.appimagetool}']
+                          f'-DCLIVUU_APPIMAGETOOL={args.appimagetool}',
+                          '-DCLIVUU_APPIMAGE_BUNDLE_DEPS=OFF']
         run(*configure)
         prefix = work / 'installed'
         run('cmake', '--install', str(build), '--prefix', str(prefix))

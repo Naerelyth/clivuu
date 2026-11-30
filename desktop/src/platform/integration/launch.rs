@@ -69,11 +69,33 @@ impl Launch {
             command.env_remove(name);
         }
         if self.portable {
+            if let Ok(old_root) = std::env::var("CLIVUU_APPIMAGE_ROOT")
+                && let Ok(xdg_dirs) = std::env::var("XDG_DATA_DIRS")
+            {
+                let old_share = format!("{old_root}/share");
+                let cleaned: Vec<_> = xdg_dirs
+                    .split(':')
+                    .filter(|entry| !entry.is_empty() && *entry != old_share)
+                    .collect();
+                if cleaned.is_empty() {
+                    command.env_remove("XDG_DATA_DIRS");
+                } else {
+                    command.env("XDG_DATA_DIRS", cleaned.join(":"));
+                }
+            }
             for name in [
                 "CLIVUU_DESKTOP_DIR",
                 "CLIVUU_DESKTOP_BINARY",
+                "CLIVUU_APPIMAGE_ROOT",
                 "APPDIR",
                 "APPIMAGE",
+                "GSETTINGS_SCHEMA_DIR",
+                "GDK_PIXBUF_MODULE_FILE",
+                "GIO_MODULE_DIR",
+                "GTK_PATH",
+                "GST_PLUGIN_SYSTEM_PATH_1_0",
+                "GST_PLUGIN_SCANNER",
+                "GST_REGISTRY",
             ] {
                 command.env_remove(name);
             }
@@ -151,7 +173,15 @@ mod tests {
         for name in [
             "CLIVUU_DESKTOP_DIR",
             "CLIVUU_DESKTOP_BINARY",
+            "CLIVUU_APPIMAGE_ROOT",
             "APPIMAGE",
+            "GSETTINGS_SCHEMA_DIR",
+            "GDK_PIXBUF_MODULE_FILE",
+            "GIO_MODULE_DIR",
+            "GTK_PATH",
+            "GST_PLUGIN_SYSTEM_PATH_1_0",
+            "GST_PLUGIN_SCANNER",
+            "GST_REGISTRY",
             "CLIVUU_LAYER_PRELOADED",
             "GDK_BACKEND",
         ] {

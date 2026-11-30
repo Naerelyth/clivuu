@@ -181,12 +181,14 @@ fn string(bytes: Vec<u8>) -> Result<String, String> {
     let value = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         let little = bytes[0] == 0xff;
         let chars: Vec<_> = bytes[2..]
-            .chunks_exact(2)
-            .map(|v| {
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&v| {
                 if little {
-                    u16::from_le_bytes([v[0], v[1]])
+                    u16::from_le_bytes(v)
                 } else {
-                    u16::from_be_bytes([v[0], v[1]])
+                    u16::from_be_bytes(v)
                 }
             })
             .collect();
@@ -436,8 +438,10 @@ impl State {
                                     image(&bytes, "image").map_err(TaskError::Failed)
                                 } else if mime == "application/x-color" && bytes.len() == 8 {
                                     let rgba: Vec<_> = bytes
-                                        .chunks_exact(2)
-                                        .map(|v| (u16::from_ne_bytes([v[0], v[1]]) >> 8) as u8)
+                                        .as_chunks::<2>()
+                                        .0
+                                        .iter()
+                                        .map(|&v| (u16::from_ne_bytes(v) >> 8) as u8)
                                         .collect();
                                     let rgba: [u8; 4] = rgba.try_into().unwrap();
                                     Ok(color(rgba))

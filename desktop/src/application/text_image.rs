@@ -9,7 +9,7 @@ fn markup(document: &Document) -> String {
     let mut out = String::new();
     for run in &document.runs {
         let s = &run.style;
-        out.push_str("<span");
+        out.push_str("<span insert_hyphens=\"false\"");
         for (name, value) in [
             ("foreground", s.foreground.as_deref()),
             ("background", s.background.as_deref()),
@@ -50,15 +50,19 @@ fn pixels(mut surface: cairo::ImageSurface) -> Result<RgbaImage, String> {
     let mut image = RgbaImage::new(width, height);
     let data = surface.data().map_err(|e| e.to_string())?;
     for (y, row) in data.chunks(stride).enumerate() {
-        for (x, p) in row.chunks_exact(4).take(width as usize).enumerate() {
-            let v = u32::from_ne_bytes(p.try_into().unwrap());
+        for (x, &p) in row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(width as usize)
+            .enumerate()
+        {
+            let v = u32::from_ne_bytes(p);
             let a = (v >> 24) as u8;
             let c = |shift: u32| -> u8 {
-                if a == 0 {
-                    0
-                } else {
-                    ((((v >> shift) & 255u32) * 255u32 + u32::from(a) / 2) / u32::from(a)) as u8
-                }
+                (((v >> shift) & 255u32) * 255u32 + u32::from(a) / 2)
+                    .checked_div(u32::from(a))
+                    .unwrap_or(0) as u8
             };
             image.put_pixel(x as u32, y as u32, Rgba([c(16), c(8), c(0), a]));
         }
@@ -115,6 +119,17 @@ pub fn render_document_with_options(
     let max_width = options.max_width as i32 - 2 * margin;
     if layout.pixel_size().0 > max_width {
         layout.set_width(max_width * pango::SCALE);
+        // `pango_extents_to_pixels` rounds `ceil(x + width) - floor(x)`, which can
+        // exceed `max_width` by 1-2px on subpixel bearings.
+        let mut target = max_width;
+        while target > 1 && layout.pixel_size().0 > max_width {
+            let previous = layout.pixel_size().0;
+            target -= 1;
+            layout.set_width(target * pango::SCALE);
+            if layout.pixel_size().0 >= previous && target <= max_width - 4 {
+                break;
+            }
+        }
     }
     let (width, height) = layout.pixel_size();
     if height > 4096 {
@@ -277,6 +292,20 @@ mod tests {
         )
         .unwrap();
         assert!(wrapped[0] <= 100);
+        for font in ["Sans 25", "DejaVu Sans 24", "Liberation Sans 26"] {
+            options.font = font.into();
+            let (_, wrapped_wide) = render_document_with_options(
+                &Document::plain_text("many words ".repeat(10).as_str()),
+                &options,
+                1.,
+            )
+            .unwrap();
+            assert!(
+                wrapped_wide[0] <= 100,
+                "{font} wrapped width {} exceeded max_width 100",
+                wrapped_wide[0]
+            );
+        }
         assert!(one.width() > 40);
     }
     #[test]

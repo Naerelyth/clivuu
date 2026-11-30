@@ -178,7 +178,7 @@ pub fn recognize_document(
 pub fn rgba_to_white_matted_rgb(image: &RgbaImage) -> RgbImage {
     let (w, h) = image.dimensions();
     let mut raw = Vec::with_capacity(w as usize * h as usize * 3);
-    for px in image.as_raw().chunks_exact(4) {
+    for px in image.as_raw().as_chunks::<4>().0 {
         let a = u16::from(px[3]);
         let inv = 255u16 - a;
         let r = ((u16::from(px[0]) * a + 255 * inv + 127) / 255) as u8;
@@ -272,7 +272,7 @@ fn detect_single(detector: &OrtModelSession<'_>, img: &RgbImage) -> Result<Vec<[
     let mut tensor = vec![0.0f32; plane * 3];
     let (b_plane, rest) = tensor.split_at_mut(plane);
     let (g_plane, r_plane) = rest.split_at_mut(plane);
-    for (idx, px) in resized.as_raw().chunks_exact(3).enumerate() {
+    for (idx, px) in resized.as_raw().as_chunks::<3>().0.iter().enumerate() {
         let r = px[0] as f32 * (1.0 / 255.0);
         let g = px[1] as f32 * (1.0 / 255.0);
         let b = px[2] as f32 * (1.0 / 255.0);

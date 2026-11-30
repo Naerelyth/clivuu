@@ -16,11 +16,40 @@ if(NOT header MATCHES "^7f454c460201" OR NOT machine STREQUAL "@CLIVUU_ELF_MACHI
 endif()
 set(appdir "${CPACK_TEMPORARY_DIRECTORY}")
 set(payload "${appdir}/usr")
+
+if("@CLIVUU_APPIMAGE_BUNDLE_DEPS@")
+  execute_process(
+    COMMAND bash "@CMAKE_CURRENT_SOURCE_DIR@/packaging/bundle-appimage-deps.sh"
+            "${appdir}" "@CLIVUU_APPIMAGE_EXTRA_LIB_DIRS@"
+    COMMAND_ERROR_IS_FATAL ANY)
+endif()
+
+set(entry io.github.naerelyth.clivuu.desktop)
+file(CREATE_LINK "usr/share/applications/${entry}" "${appdir}/${entry}" SYMBOLIC)
+
+set(icon_svg io.github.naerelyth.clivuu.svg)
+set(icon_png io.github.naerelyth.clivuu.png)
+find_program(rsvg_convert NAMES rsvg-convert)
+if(rsvg_convert)
+  file(MAKE_DIRECTORY "${payload}/share/icons/hicolor/256x256/apps")
+  execute_process(
+    COMMAND "${rsvg_convert}" -w 256 -h 256
+            "${payload}/share/icons/hicolor/scalable/apps/${icon_svg}"
+            -o "${payload}/share/icons/hicolor/256x256/apps/${icon_png}"
+    COMMAND_ERROR_IS_FATAL ANY)
+  file(CREATE_LINK "usr/share/icons/hicolor/256x256/apps/${icon_png}" "${appdir}/${icon_png}" SYMBOLIC)
+  file(CREATE_LINK "${icon_png}" "${appdir}/.DirIcon" SYMBOLIC)
+else()
+  message(STATUS "rsvg-convert not found; falling back to SVG .DirIcon")
+  file(CREATE_LINK "usr/share/icons/hicolor/scalable/apps/${icon_svg}" "${appdir}/${icon_svg}" SYMBOLIC)
+  file(CREATE_LINK "${icon_svg}" "${appdir}/.DirIcon" SYMBOLIC)
+endif()
+
 file(GLOB_RECURSE files RELATIVE "${payload}" "${payload}/*")
 list(SORT files)
 set(identity "")
 foreach(path IN LISTS files)
-  if(NOT IS_DIRECTORY "${payload}/${path}")
+  if(EXISTS "${payload}/${path}" AND NOT IS_DIRECTORY "${payload}/${path}")
     file(SHA256 "${payload}/${path}" hash)
     string(APPEND identity "${path}:${hash}\n")
   endif()
@@ -28,11 +57,7 @@ endforeach()
 string(SHA256 PAYLOAD_ID "${identity}")
 configure_file("@CMAKE_CURRENT_SOURCE_DIR@/packaging/AppRun.in" "${appdir}/AppRun" @ONLY)
 file(CHMOD "${appdir}/AppRun" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
-set(entry io.github.naerelyth.clivuu.desktop)
-file(CREATE_LINK "usr/share/applications/${entry}" "${appdir}/${entry}" SYMBOLIC)
-set(icon io.github.naerelyth.clivuu.svg)
-file(CREATE_LINK "usr/share/icons/hicolor/scalable/apps/${icon}" "${appdir}/${icon}" SYMBOLIC)
-file(CREATE_LINK "${icon}" "${appdir}/.DirIcon" SYMBOLIC)
+
 set(image "${CPACK_PACKAGE_DIRECTORY}/clivuu-@CLIVUU_VERSION@-@CLIVUU_ARCH@.AppImage")
 execute_process(COMMAND "${CMAKE_COMMAND}" -E env "ARCH=@CLIVUU_ARCH@" "VERSION=@CLIVUU_VERSION@" "APPIMAGE_EXTRACT_AND_RUN=1"
   "${appimagetool}" --runtime-file "${runtime}" "${appdir}" "${image}"
