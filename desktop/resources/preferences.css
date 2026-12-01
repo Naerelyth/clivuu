@@ -38,17 +38,25 @@
 }
 .clivuu-preferences .clivuu-about-project:hover { background: alpha(currentColor, 0.08); }
 
-/* OCR settings page: script specimen tiles, tabular pack metadata, and active status pills. */
+/* OCR settings page: script specimen tiles, tabular pack metadata, and unified status pills. */
 .clivuu-preferences preferencespage button.flat.clivuu-ocr-folder-btn {
-  background: @card_bg_color;
-  border: 1px solid @borders;
+  background: transparent;
+  border: none;
   border-radius: 8px;
-  padding: 5px 12px;
-  font-weight: 600;
+  padding: 4px 10px;
+  min-height: 28px;
+  color: alpha(currentColor, 0.68);
+  font-size: 0.88em;
+  font-weight: 500;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 .clivuu-preferences preferencespage button.flat.clivuu-ocr-folder-btn:hover {
-  background: alpha(@accent_bg_color, 0.12);
-  border-color: alpha(@accent_bg_color, 0.45);
+  background: alpha(currentColor, 0.08);
+  color: inherit;
+}
+.clivuu-preferences preferencespage button.flat.clivuu-ocr-folder-btn:active {
+  background: alpha(currentColor, 0.13);
+  color: inherit;
 }
 .clivuu-preferences .clivuu-ocr-script-tile {
   min-width: 32px;
@@ -88,43 +96,35 @@
   color: @accent_color;
   border: 1px solid alpha(@accent_bg_color, 0.40);
   border-radius: 999px;
-  padding: 4px 12px;
-  font-size: 0.85em;
+  padding: 3px 11px;
+  font-size: 0.84em;
   font-weight: 700;
 }
 .clivuu-preferences .clivuu-ocr-status-pill {
   background: alpha(currentColor, 0.06);
-  color: alpha(currentColor, 0.70);
+  color: alpha(currentColor, 0.72);
   border: 1px solid @borders;
   border-radius: 999px;
-  padding: 4px 11px;
+  padding: 3px 11px;
   font-size: 0.84em;
   font-weight: 600;
 }
 .clivuu-preferences .clivuu-ocr-status-pill.is-ready {
   background: alpha(@accent_bg_color, 0.12);
-  color: inherit;
-  border-color: alpha(@accent_bg_color, 0.32);
+  color: @accent_color;
+  border-color: alpha(@accent_bg_color, 0.34);
 }
 .clivuu-preferences .clivuu-ocr-status-pill.is-warning {
-  background: alpha(@error_color, 0.14);
+  background: alpha(@error_color, 0.12);
   color: @error_color;
-  border-color: alpha(@error_color, 0.38);
+  border-color: alpha(@error_color, 0.34);
 }
 .clivuu-preferences .clivuu-ocr-code-pill {
-  background: alpha(currentColor, 0.07);
-  color: alpha(currentColor, 0.75);
-  border: 1px solid @borders;
-  border-radius: 6px;
-  padding: 2px 8px;
+  color: alpha(currentColor, 0.58);
+  padding: 0 2px;
   font-family: monospace;
-  font-size: 0.82em;
-  font-weight: 600;
-}
-.clivuu-preferences .clivuu-ocr-missing-tag {
-  color: @error_color;
-  font-size: 0.84em;
-  font-weight: 600;
+  font-size: 0.83em;
+  font-weight: 500;
 }
 .clivuu-preferences preferencespage button.clivuu-ocr-action-btn {
   min-width: 72px;
@@ -133,11 +133,29 @@
   border-radius: 8px;
   font-weight: 600;
 }
-.clivuu-preferences preferencespage button.flat.clivuu-ocr-remove-btn {
-  min-width: 30px;
-  min-height: 30px;
+.clivuu-preferences preferencespage button.circular.clivuu-ocr-download-btn {
+  min-width: 32px;
+  min-height: 32px;
   padding: 0;
-  border-radius: 7px;
+  border-radius: 999px;
+}
+.clivuu-preferences preferencespage button.circular.clivuu-ocr-download-btn:not(.suggested-action) {
+  background: alpha(currentColor, 0.08);
+  color: alpha(currentColor, 0.82);
+}
+.clivuu-preferences preferencespage button.circular.clivuu-ocr-download-btn:not(.suggested-action):hover {
+  background: alpha(@accent_bg_color, 0.16);
+  color: @accent_color;
+}
+.clivuu-preferences preferencespage button.circular.clivuu-ocr-download-btn:not(.suggested-action):active {
+  background: alpha(@accent_bg_color, 0.24);
+  color: @accent_color;
+}
+.clivuu-preferences preferencespage button.flat.clivuu-ocr-remove-btn {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 999px;
   color: alpha(currentColor, 0.65);
 }
 .clivuu-preferences preferencespage button.flat.clivuu-ocr-remove-btn:hover {

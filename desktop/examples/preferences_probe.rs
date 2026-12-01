@@ -652,8 +652,14 @@ fn main() {
         let rt_group = group_of(rt_row);
         let cn_group = group_of(cn_row);
         assert_ne!(rt_group, cn_group, "ONNX Runtime must sit in its own PreferencesGroup separate from language models");
-        assert!(rt_group.header_suffix().is_some(), "ONNX Runtime group must expose Open runtime folder button");
-        assert!(cn_group.header_suffix().is_some(), "Local models group must expose Open models folder button");
+        let rt_folder = rt_group
+            .header_suffix()
+            .expect("ONNX Runtime group must expose Open runtime folder button");
+        let cn_folder = cn_group
+            .header_suffix()
+            .expect("Local models group must expose Open models folder button");
+        assert!(rt_folder.has_css_class("flat") && rt_folder.has_css_class("clivuu-ocr-folder-btn"));
+        assert!(cn_folder.has_css_class("flat") && cn_folder.has_css_class("clivuu-ocr-folder-btn"));
         let ocr_nav = named(&prefs.window, "ocr").downcast::<gtk::ListBoxRow>().unwrap();
         ocr_nav.parent().unwrap().downcast::<gtk::ListBox>().unwrap().select_row(Some(&ocr_nav));
         settle().await;
@@ -661,6 +667,40 @@ fn main() {
         let ocr = named(&prefs.window, "ocr-languages").downcast::<adw::ExpanderRow>().unwrap();
         ocr.set_expanded(true);
         settle().await;
+        let eng_state = named(&prefs.window, "ocr-tess-state-eng")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        let chi_state = named(&prefs.window, "ocr-tess-state-chi_sim")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        let jpn_state = named(&prefs.window, "ocr-tess-state-jpn")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        assert!(eng_state.has_css_class("clivuu-ocr-status-pill"));
+        assert!(chi_state.has_css_class("clivuu-ocr-status-pill"));
+        assert!(jpn_state.has_css_class("clivuu-ocr-status-pill"));
+        assert!(!jpn_state.has_css_class("is-warning"));
+        let latin_dl = named(&prefs.window, "ocr-pack-action-latin")
+            .downcast::<gtk::Button>()
+            .unwrap();
+        assert!(latin_dl.has_css_class("circular"));
+        assert!(latin_dl.has_css_class("clivuu-ocr-download-btn"));
+        assert!(!latin_dl.has_css_class("clivuu-ocr-action-btn"));
+        assert_eq!(latin_dl.icon_name().as_deref(), Some("folder-download-symbolic"));
+        assert!(latin_dl.label().is_none());
+        assert!(latin_dl.tooltip_text().is_some());
+        if let Some(ocr_scroll) = scroller(&ocr_page) {
+            ocr_scroll.vadjustment().set_value(260.0);
+        }
+        settle().await;
+        let dl_bounds = latin_dl.compute_bounds(&prefs.window).unwrap();
+        assert!((dl_bounds.width() - dl_bounds.height()).abs() <= 1.0);
+        config.set("theme", json!("light")).unwrap();
+        settle().await;
+        snapshot(&prefs.window, directory.join(format!("{prefix}-ocr-light.png")));
+        config.set("theme", json!("dark")).unwrap();
+        settle().await;
+        snapshot(&prefs.window, directory.join(format!("{prefix}-ocr-dark.png")));
         let chi_sim = named(&prefs.window, "ocr-tess-chi_sim").downcast::<gtk::CheckButton>().unwrap();
         chi_sim.set_active(false);
         settle().await;

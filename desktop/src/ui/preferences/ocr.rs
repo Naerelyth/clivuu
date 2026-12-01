@@ -320,6 +320,7 @@ impl Preferences {
                 .valign(gtk::Align::Center)
                 .css_classes(["clivuu-ocr-action-btn"])
                 .build();
+            primary_btn.set_widget_name(&format!("ocr-pack-action-{}", spec.id));
             let delete_btn = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
                 .valign(gtk::Align::Center)
@@ -410,6 +411,10 @@ impl Preferences {
                         size_ref.set_text(&format!("{pct}%"));
                         size_ref.set_visible(true);
                         pill_ref.set_visible(false);
+                        prim_ref.remove_css_class("circular");
+                        prim_ref.remove_css_class("clivuu-ocr-download-btn");
+                        prim_ref.add_css_class("clivuu-ocr-action-btn");
+                        prim_ref.set_tooltip_text(None);
                         prim_ref.set_label(&t("Cancel"));
                         prim_ref.set_visible(true);
                         prim_ref.set_sensitive(true);
@@ -431,6 +436,10 @@ impl Preferences {
                         } else {
                             tile_ref.add_css_class("is-installed");
                             pill_ref.set_visible(false);
+                            prim_ref.remove_css_class("circular");
+                            prim_ref.remove_css_class("clivuu-ocr-download-btn");
+                            prim_ref.add_css_class("clivuu-ocr-action-btn");
+                            prim_ref.set_tooltip_text(None);
                             prim_ref.set_label(&t("Use"));
                             prim_ref.set_visible(true);
                             prim_ref.set_sensitive(true);
@@ -445,6 +454,10 @@ impl Preferences {
                         size_ref.set_text(&size_text);
                         size_ref.set_visible(true);
                         pill_ref.set_visible(false);
+                        prim_ref.remove_css_class("circular");
+                        prim_ref.remove_css_class("clivuu-ocr-download-btn");
+                        prim_ref.add_css_class("clivuu-ocr-action-btn");
+                        prim_ref.set_tooltip_text(None);
                         prim_ref.set_label(&t("Retry"));
                         prim_ref.set_visible(true);
                         prim_ref.set_sensitive(true);
@@ -457,7 +470,11 @@ impl Preferences {
                         size_ref.set_text(&size_text);
                         size_ref.set_visible(true);
                         pill_ref.set_visible(false);
-                        prim_ref.set_label(&t("Download"));
+                        prim_ref.remove_css_class("clivuu-ocr-action-btn");
+                        prim_ref.add_css_class("circular");
+                        prim_ref.add_css_class("clivuu-ocr-download-btn");
+                        prim_ref.set_icon_name("folder-download-symbolic");
+                        prim_ref.set_tooltip_text(Some(&t("Download")));
                         prim_ref.set_visible(true);
                         prim_ref.set_sensitive(true);
                         if !any_installed && active_model == spec.id {
@@ -678,10 +695,10 @@ impl Preferences {
                     w.row.set_title(&tesseract::language_display_name(&w.code));
                     w.check.set_active(is_sel);
 
-                    w.state_lbl.remove_css_class("clivuu-ocr-size");
-                    w.state_lbl.remove_css_class("clivuu-ocr-missing-tag");
+                    w.state_lbl.remove_css_class("is-ready");
+                    w.state_lbl.remove_css_class("is-warning");
                     if is_inst {
-                        w.state_lbl.add_css_class("clivuu-ocr-size");
+                        w.state_lbl.add_css_class("is-ready");
                         w.state_lbl.set_text(&t("Installed"));
                         w.check.set_sensitive(true);
                         w.row.set_sensitive(true);
@@ -689,7 +706,9 @@ impl Preferences {
                             active_installed_names.push(tesseract::language_display_name(&w.code));
                         }
                     } else {
-                        w.state_lbl.add_css_class("clivuu-ocr-missing-tag");
+                        if is_sel {
+                            w.state_lbl.add_css_class("is-warning");
+                        }
                         w.state_lbl.set_text(&t("Not installed"));
                         // Allow unchecking a missing code that was in config, but prevent checking uninstalled packs.
                         w.check.set_sensitive(is_sel);
@@ -775,7 +794,11 @@ impl Preferences {
                     .valign(gtk::Align::Center)
                     .css_classes(["clivuu-ocr-code-pill"])
                     .build();
-                let state_lbl = gtk::Label::builder().valign(gtk::Align::Center).build();
+                let state_lbl = gtk::Label::builder()
+                    .valign(gtk::Align::Center)
+                    .css_classes(["clivuu-ocr-status-pill"])
+                    .build();
+                state_lbl.set_widget_name(&format!("ocr-tess-state-{code}"));
                 suffix.append(&code_pill);
                 suffix.append(&state_lbl);
                 row.add_suffix(&suffix);
