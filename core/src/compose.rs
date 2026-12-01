@@ -93,10 +93,17 @@ pub fn compose(
             pixel(ir, region.x, scale) - dx,
             pixel(ib, region.y, scale) - dy,
         );
-        let crop =
-            imageops::crop_imm(&source, left as u32, top as u32, sw as u32, sh as u32).to_image();
-        let tile = imageops::resize(&crop, dw as u32, dh as u32, imageops::FilterType::Triangle);
-        imageops::replace(&mut output, &tile, dx, dy);
+        if dw < 1 || dh < 1 {
+            return Err(t("Invalid monitor layout").into());
+        }
+        let crop = imageops::crop_imm(&source, left as u32, top as u32, sw as u32, sh as u32);
+        if (sw, sh) == (dw, dh) {
+            imageops::replace(&mut output, &*crop, dx, dy);
+        } else {
+            let tile =
+                imageops::resize(&*crop, dw as u32, dh as u32, imageops::FilterType::Triangle);
+            imageops::replace(&mut output, &tile, dx, dy);
+        }
     }
     if !touched {
         return Err(t("The selection is outside the monitor layout").into());

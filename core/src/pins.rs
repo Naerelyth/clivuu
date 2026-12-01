@@ -426,7 +426,7 @@ impl Board {
         }
     }
     pub fn reopen(&mut self, all: bool) -> usize {
-        let capacity = ACTIVE_LIMIT - self.pins.iter().filter(|p| !p.closed).count();
+        let capacity = ACTIVE_LIMIT.saturating_sub(self.pins.iter().filter(|p| !p.closed).count());
         let mut ids: Vec<_> = self
             .pins
             .iter()
@@ -752,9 +752,20 @@ impl Board {
             }) else {
                 continue;
             };
-            p.x =
-                p.x.clamp(m.rect.x - r.width + 32., m.rect.x + m.rect.width - 32.);
-            p.y = p.y.clamp(m.rect.y, m.rect.y + m.rect.height - 32.);
+            let min_x = m.rect.x - r.width + 32.;
+            let max_x = m.rect.x + m.rect.width - 32.;
+            p.x = if min_x <= max_x {
+                p.x.clamp(min_x, max_x)
+            } else {
+                m.rect.x
+            };
+            let min_y = m.rect.y;
+            let max_y = m.rect.y + m.rect.height - 32.;
+            p.y = if min_y <= max_y {
+                p.y.clamp(min_y, max_y)
+            } else {
+                m.rect.y
+            };
         }
     }
 }

@@ -44,14 +44,26 @@ impl Default for Preferences {
 }
 impl Preferences {
     pub fn from_values(values: &Map<String, Value>) -> Self {
-        let schema = crate::config::schema();
-        let get = |key: &str| values.get(key).unwrap_or(&schema[key]["default"]);
-        let b = |key| get(key).as_bool().expect("validated pin preference");
-        let n = |key| get(key).as_u64().expect("validated pin preference") as u32;
+        let schema = crate::config::schema_ref();
+        let default = |key: &str| &schema[key]["default"];
+        let b = |key| {
+            values
+                .get(key)
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| default(key).as_bool().expect("built-in pin preference"))
+        };
+        let n = |key| {
+            values
+                .get(key)
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| default(key).as_u64().expect("built-in pin preference"))
+                as u32
+        };
         let s = |key| {
-            get(key)
-                .as_str()
-                .expect("validated pin preference")
+            values
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| default(key).as_str().expect("built-in pin preference"))
                 .to_owned()
         };
         Self {

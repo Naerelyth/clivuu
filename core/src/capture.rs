@@ -570,20 +570,30 @@ impl Selection {
         let mut r = self.rect;
         let amount = if shrink { -1. } else { 1. };
         if direction[0] < 0. {
-            let d = (amount * pixel[0]).clamp((pixel[0] - r.width).min(0.), r.x - self.limit.x);
+            let d = clamp(
+                amount * pixel[0],
+                (pixel[0] - r.width).min(0.),
+                r.x - self.limit.x,
+            );
             r.x -= d;
             r.width += d;
         } else if direction[0] > 0. {
-            r.width += (amount * pixel[0]).clamp(
+            r.width += clamp(
+                amount * pixel[0],
                 (pixel[0] - r.width).min(0.),
                 self.limit.x + self.limit.width - r.x - r.width,
             );
         } else if direction[1] < 0. {
-            let d = (amount * pixel[1]).clamp((pixel[1] - r.height).min(0.), r.y - self.limit.y);
+            let d = clamp(
+                amount * pixel[1],
+                (pixel[1] - r.height).min(0.),
+                r.y - self.limit.y,
+            );
             r.y -= d;
             r.height += d;
         } else if direction[1] > 0. {
-            r.height += (amount * pixel[1]).clamp(
+            r.height += clamp(
+                amount * pixel[1],
                 (pixel[1] - r.height).min(0.),
                 self.limit.y + self.limit.height - r.y - r.height,
             );

@@ -356,11 +356,14 @@ impl Document {
         occlusion::merge(&mut merged, incoming, excluded);
         let preview = make_preview_source(&merged);
         let pixels = self.frame_pixels(Arc::new(merged), old_len)?;
+        // `frame_pixels` may have compressed `self.frames[index]` while freeing
+        // raw memory, so re-read its current byte length before updating `self.bytes`.
+        let current_old_len = self.frames[index].pixels.byte_len();
         let new_len = pixels.byte_len();
-        if self.bytes - old_len + new_len > MAX_DOCUMENT_BYTES {
+        if self.bytes.saturating_sub(current_old_len) + new_len > MAX_DOCUMENT_BYTES {
             return Err(LimitReached::Frames.into());
         }
-        self.bytes = self.bytes - old_len + new_len;
+        self.bytes = self.bytes.saturating_sub(current_old_len) + new_len;
         let frame = &mut self.frames[index];
         frame.pixels = pixels;
         frame.preview = preview;

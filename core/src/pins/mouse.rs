@@ -137,15 +137,26 @@ pub struct Bindings {
 }
 impl Bindings {
     pub fn from_values(values: &Map<String, Value>) -> Self {
-        let schema = crate::config::schema();
-        let get = |key: &str| values.get(key).unwrap_or(&schema[key]["default"]);
+        let schema = crate::config::schema_ref();
+        let default = |key: &str| &schema[key]["default"];
         Self {
             bindings: Action::ALL.map(|action| {
-                Binding::parse(get(action.key()).as_str().expect("validated mouse binding"))
-                    .expect("validated mouse binding")
+                let key = action.key();
+                values
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .and_then(Binding::parse)
+                    .unwrap_or_else(|| {
+                        Binding::parse(default(key).as_str().expect("built-in mouse binding"))
+                            .expect("built-in mouse binding")
+                    })
             }),
-            keys: ["pin-mouse-zoom-keys", "pin-mouse-opacity-keys"]
-                .map(|key| get(key).as_bool().expect("validated mouse keys")),
+            keys: ["pin-mouse-zoom-keys", "pin-mouse-opacity-keys"].map(|key| {
+                values
+                    .get(key)
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| default(key).as_bool().expect("built-in mouse keys"))
+            }),
         }
     }
     pub fn binding(&self, action: Action) -> Binding {

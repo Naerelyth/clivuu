@@ -396,15 +396,18 @@ impl Document {
         }
         if let Some(mut frame) = incoming {
             let needed = frame.pixels.byte_len();
-            self.compact_raw_frames(needed)?;
-            if self.bytes + frame.pixels.byte_len() > MAX_DOCUMENT_BYTES
-                || frame.pixels.byte_len() > RAW_BUDGET_BYTES
-            {
-                frame.pixels.compress()?;
-            }
-            // Judge the budget after the cut: discarded body pixels no longer
-            // need donors. Stage only metadata until that coverage proof passes.
-            let remove = match retention::removals(self, &frame, &self.fixed) {
+            let remove = (|| -> Result<Vec<usize>> {
+                self.compact_raw_frames(needed)?;
+                if self.bytes + frame.pixels.byte_len() > MAX_DOCUMENT_BYTES
+                    || frame.pixels.byte_len() > RAW_BUDGET_BYTES
+                {
+                    frame.pixels.compress()?;
+                }
+                // Judge the budget after the cut: discarded body pixels no longer
+                // need donors. Stage only metadata until that coverage proof passes.
+                retention::removals(self, &frame, &self.fixed)
+            })();
+            let remove = match remove {
                 Ok(remove) => remove,
                 Err(error) => {
                     (self.minimum, self.maximum) = old_bounds;

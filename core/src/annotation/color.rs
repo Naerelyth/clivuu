@@ -33,9 +33,17 @@ impl ColorDraft {
     }
 }
 pub fn hsv_to_rgb([h, s, v]: [f64; 3]) -> [u8; 3] {
-    let h = h.rem_euclid(360.) / 60.;
-    let s = s.clamp(0., 255.) / 255.;
-    let v = v.clamp(0., 255.);
+    let h = if h.is_finite() {
+        h.rem_euclid(360.) / 60.
+    } else {
+        0.
+    };
+    let s = if s.is_finite() {
+        s.clamp(0., 255.) / 255.
+    } else {
+        0.
+    };
+    let v = if v.is_finite() { v.clamp(0., 255.) } else { 0. };
     let c = v * s;
     let x = c * (1. - (h % 2. - 1.).abs());
     let m = v - c;
@@ -46,7 +54,7 @@ pub fn hsv_to_rgb([h, s, v]: [f64; 3]) -> [u8; 3] {
         [0., x, c],
         [x, 0., c],
         [c, 0., x],
-    ][h.floor() as usize];
+    ][(h.floor() as usize) % 6];
     parts.map(|n| (n + m).round().clamp(0., 255.) as u8)
 }
 pub fn rgb_to_hsv(rgb: [u8; 3], hue: f64) -> [f64; 3] {
@@ -91,5 +99,10 @@ mod tests {
         assert!(ColorDraft::parse("#一abc", 255).is_none());
         assert!(ColorDraft::parse("#fffg00", 255).is_none());
         assert_eq!(ColorDraft::parse("#123456", 128).unwrap().alpha, 128);
+    }
+    #[test]
+    fn tiny_negative_and_non_finite_hsv_inputs_never_panic() {
+        assert_eq!(hsv_to_rgb([-1e-17, 255., 255.]), [255, 0, 0]);
+        assert_eq!(hsv_to_rgb([f64::NAN, f64::INFINITY, f64::NAN]), [0, 0, 0]);
     }
 }

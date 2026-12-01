@@ -124,7 +124,17 @@ impl PlaybackEdit {
         Ok(())
     }
     pub fn output_duration(&self) -> Duration {
-        Duration::from_secs_f64(self.end_ns.saturating_sub(self.start_ns) as f64 / 1e9 / self.rate)
+        let rate = if self.rate.is_finite() && self.rate > 0.0 {
+            self.rate
+        } else {
+            1.0
+        };
+        let secs = self.end_ns.saturating_sub(self.start_ns) as f64 / 1e9 / rate;
+        if secs.is_finite() && secs >= 0.0 {
+            Duration::from_secs_f64(secs)
+        } else {
+            Duration::ZERO
+        }
     }
 }
 

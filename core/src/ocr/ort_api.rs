@@ -136,8 +136,9 @@ pub struct OrtRuntime {
     release_mem_info: FnRelease,
     release_status: FnRelease,
     get_error_message: FnGetErrorMessage,
-    _shared_provider_lib: Option<DynLibrary>,
+    // Drop `_library` before `_shared_provider_lib` (reverse load order).
     _library: DynLibrary,
+    _shared_provider_lib: Option<DynLibrary>,
 }
 
 impl Drop for OrtRuntime {
@@ -226,8 +227,8 @@ impl OrtRuntime {
         check_status(status, get_error_message, release_status)?;
 
         let mut mem_info = std::ptr::null_mut();
-        // `1` = `OrtDeviceAllocator` (direct malloc/free without arena), `0` = `OrtMemTypeDefault`.
-        let status = unsafe { create_mem_info(1, 0, &mut mem_info) };
+        // `0` = `OrtDeviceAllocator` (direct malloc/free without arena), `0` = `OrtMemTypeDefault`.
+        let status = unsafe { create_mem_info(0, 0, &mut mem_info) };
         if let Err(err) = check_status(status, get_error_message, release_status) {
             unsafe {
                 if !env.is_null() {
@@ -321,8 +322,6 @@ impl<'a> OrtModelSession<'a> {
             unsafe { slot(rt.api, SLOT_CREATE_SESSION_FROM_ARRAY)? };
         let release_session: FnRelease = unsafe { slot(rt.api, SLOT_RELEASE_SESSION)? };
 
-        let mut opts = std::ptr::null_mut();
-        rt.check(unsafe { create_opts(&mut opts) })?;
         struct OptGuard(*mut c_void, FnRelease);
         impl Drop for OptGuard {
             fn drop(&mut self) {
@@ -331,7 +330,9 @@ impl<'a> OrtModelSession<'a> {
                 }
             }
         }
-        let _opts_guard = OptGuard(opts, release_opts);
+        let mut opts_guard = OptGuard(std::ptr::null_mut(), release_opts);
+        rt.check(unsafe { create_opts(&mut opts_guard.0) })?;
+        let opts = opts_guard.0;
 
         rt.check(unsafe { set_log_level(opts, ORT_LOGGING_LEVEL_ERROR as c_int) })?;
         rt.check(unsafe { set_opt_level(opts, ORT_ENABLE_ALL) })?;
@@ -347,16 +348,17 @@ impl<'a> OrtModelSession<'a> {
             )
         });
 
-        let mut session = std::ptr::null_mut();
+        let mut session_guard = OptGuard(std::ptr::null_mut(), release_session);
         rt.check(unsafe {
             create_session(
                 rt.env,
                 model_bytes.as_ptr().cast::<c_void>(),
                 model_bytes.len(),
                 opts,
-                &mut session,
+                &mut session_guard.0,
             )
         })?;
+        let session = std::mem::replace(&mut session_guard.0, std::ptr::null_mut());
 
         Ok(Self {
             rt,
@@ -405,7 +407,7 @@ impl<'a> OrtModelSession<'a> {
             }
         }
 
-        let mut input_val = std::ptr::null_mut();
+        let mut in_guard = ValueGuard(std::ptr::null_mut(), release_value);
         self.rt.check(unsafe {
             create_tensor(
                 self.rt.mem_info,
@@ -414,15 +416,15 @@ impl<'a> OrtModelSession<'a> {
                 shape.as_ptr(),
                 shape.len(),
                 ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-                &mut input_val,
+                &mut in_guard.0,
             )
         })?;
-        let _in_guard = ValueGuard(input_val, release_value);
+        let input_val = in_guard.0;
 
         let in_names = [self.input_name.as_ptr()];
         let in_vals = [input_val.cast_const()];
         let out_names = [self.output_name.as_ptr()];
-        let mut out_val: *mut c_void = std::ptr::null_mut();
+        let mut out_guard = ValueGuard(std::ptr::null_mut(), release_value);
 
         self.rt.check(unsafe {
             run_fn(
@@ -433,10 +435,10 @@ impl<'a> OrtModelSession<'a> {
                 1,
                 out_names.as_ptr(),
                 1,
-                &mut out_val,
+                &mut out_guard.0,
             )
         })?;
-        let _out_guard = ValueGuard(out_val, release_value);
+        let out_val = out_guard.0;
 
         let mut flag: c_int = 0;
         self.rt.check(unsafe { is_tensor(out_val, &mut flag) })?;
@@ -444,9 +446,6 @@ impl<'a> OrtModelSession<'a> {
             return Err(t("ONNX model output is not a tensor").into());
         }
 
-        let mut shape_info: *mut c_void = std::ptr::null_mut();
-        self.rt
-            .check(unsafe { get_type_shape(out_val, &mut shape_info) })?;
         struct ShapeGuard(*mut c_void, FnRelease);
         impl Drop for ShapeGuard {
             fn drop(&mut self) {
@@ -455,7 +454,10 @@ impl<'a> OrtModelSession<'a> {
                 }
             }
         }
-        let _shape_guard = ShapeGuard(shape_info, release_type_shape);
+        let mut shape_guard = ShapeGuard(std::ptr::null_mut(), release_type_shape);
+        self.rt
+            .check(unsafe { get_type_shape(out_val, &mut shape_guard.0) })?;
+        let shape_info = shape_guard.0;
 
         let mut elem_type: u32 = 0;
         self.rt
@@ -475,6 +477,14 @@ impl<'a> OrtModelSession<'a> {
         let mut elem_count: usize = 0;
         self.rt
             .check(unsafe { get_elem_count(shape_info, &mut elem_count) })?;
+        let dims_product = out_dims
+            .iter()
+            .try_fold(1usize, |acc, &d| usize::try_from(d).ok()?.checked_mul(acc));
+        if elem_count > (isize::MAX as usize) / std::mem::size_of::<f32>()
+            || dims_product != Some(elem_count)
+        {
+            return Err(t("ONNX model returned an empty tensor buffer").into());
+        }
 
         let mut raw_ptr: *mut c_void = std::ptr::null_mut();
         self.rt

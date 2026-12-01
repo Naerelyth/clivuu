@@ -6,9 +6,13 @@ use crate::{
 use serde_json::{Map, Value};
 use std::{
     env, fs,
-    io::Write,
+    io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 pub fn directory(variable: &str, fallback: &str) -> Result<PathBuf> {
@@ -28,19 +32,25 @@ pub fn directory(variable: &str, fallback: &str) -> Result<PathBuf> {
 pub fn path() -> Result<PathBuf> {
     Ok(directory("XDG_CONFIG_HOME", ".config")?.join("config.ini"))
 }
+pub(crate) fn schema_ref() -> &'static Map<String, Value> {
+    static SCHEMA: OnceLock<Map<String, Value>> = OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        let mut schema: Map<String, Value> =
+            serde_json::from_str(include_str!("../config-defaults.json"))
+                .expect("built-in configuration schema");
+        schema["language"]["choices"] = Value::from(
+            std::iter::once("system")
+                .chain(crate::i18n::languages().map(|l| l.id()))
+                .collect::<Vec<_>>(),
+        );
+        schema
+    })
+}
 pub fn schema() -> Map<String, Value> {
-    let mut schema: Map<String, Value> =
-        serde_json::from_str(include_str!("../config-defaults.json"))
-            .expect("built-in configuration schema");
-    schema["language"]["choices"] = Value::from(
-        std::iter::once("system")
-            .chain(crate::i18n::languages().map(|l| l.id()))
-            .collect::<Vec<_>>(),
-    );
-    schema
+    schema_ref().clone()
 }
 pub fn default_image_quality() -> i32 {
-    schema()["image-quality"]["default"]
+    schema_ref()["image-quality"]["default"]
         .as_i64()
         .expect("JPEG default") as i32
 }
@@ -53,7 +63,7 @@ pub fn image_quality(values: &Map<String, Value>) -> i32 {
 }
 /// Accept ordinary RGB input while keeping stored color values canonical RGBA.
 pub fn normalize(key: &str, mut value: Value) -> Result<Value> {
-    let specs = schema();
+    let specs = schema_ref();
     let rgba = |text: &str| {
         if text.len() == 7 && text.starts_with('#') {
             format!("{text}ff")
@@ -102,8 +112,8 @@ const SECTIONS: &[&str] = &[
     "annotation",
 ];
 pub fn validate(key: &str, value: &Value) -> Result<()> {
-    let spec = schema()
-        .remove(key)
+    let spec = schema_ref()
+        .get(key)
         .ok_or_else(|| tf("Unknown configuration key: {0}", &[key]))?;
     let default = &spec["default"];
     let valid = if default.is_string() {
@@ -176,7 +186,7 @@ pub fn validate(key: &str, value: &Value) -> Result<()> {
 }
 
 pub fn parse(contents: &str) -> Result<Map<String, Value>> {
-    let specs = schema();
+    let specs = schema_ref();
     let mut values: Map<String, Value> = specs
         .iter()
         .map(|(k, v)| (k.clone(), v["default"].clone()))
@@ -300,12 +310,18 @@ pub fn parse(contents: &str) -> Result<Map<String, Value>> {
 }
 
 pub fn read_file(path: &Path) -> Result<Map<String, Value>> {
-    match fs::read_to_string(path) {
-        Ok(contents) if contents.len() <= 65536 => parse(&contents),
-        Ok(_) => Err(t("The configuration file is too large").into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => parse(""),
-        Err(e) => Err(e.into()),
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return parse(""),
+        Err(e) => return Err(e.into()),
+    };
+    let mut bytes = Vec::new();
+    file.take(65537).read_to_end(&mut bytes)?;
+    if bytes.len() > 65536 {
+        return Err(t("The configuration file is too large").into());
     }
+    let contents = String::from_utf8(bytes).map_err(|_| t("Invalid Clivuu configuration file"))?;
+    parse(&contents)
 }
 pub fn read() -> Result<Map<String, Value>> {
     read_file(&path()?)
@@ -341,7 +357,7 @@ pub fn apply_file(path: &Path, changes: Map<String, Value>) -> Result<()> {
     lock.lock()?;
     let mut values = read_file(path)?;
     values.extend(changes);
-    let specs = schema();
+    let specs = schema_ref();
     let mut output =
         String::from("# Clivuu settings: non-default JSON values, grouped by function.\n");
     for section in SECTIONS {
@@ -362,13 +378,23 @@ pub fn apply_file(path: &Path, changes: Map<String, Value>) -> Result<()> {
     if fs::read_to_string(path).ok().as_deref() == Some(&output) {
         return Ok(());
     }
-    let temporary = parent.join(format!(".config-{}.tmp", std::process::id()));
-    let result = (|| -> Result<()> {
-        let mut file = fs::OpenOptions::new()
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let (temporary, mut file) = loop {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".config-{pid}-{seq}.tmp"));
+        match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(&temporary)?;
+            .open(&candidate)
+        {
+            Ok(file) => break (candidate, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let result = (|| -> Result<()> {
         file.write_all(output.as_bytes())?;
         file.sync_all()?;
         fs::rename(&temporary, path)?;
@@ -381,8 +407,8 @@ pub fn apply_file(path: &Path, changes: Map<String, Value>) -> Result<()> {
     result
 }
 pub fn set(key: &str, raw: &str) -> Result<()> {
-    let spec = schema()
-        .remove(key)
+    let spec = schema_ref()
+        .get(key)
         .ok_or_else(|| tf("Unknown configuration key: {0}", &[key]))?;
     let value = if spec["default"].is_string() && !raw.starts_with('"') {
         Value::String(raw.into())

@@ -389,11 +389,23 @@ pub fn parse_tsv_lines(tsv: &str, max_w: f32, max_h: f32) -> Vec<OcrLine> {
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or(-1.0);
         let text = cols.next().unwrap_or("").trim();
-        if conf < 0.0 || text.is_empty() || width <= 0.0 || height <= 0.0 {
+        if !conf.is_finite()
+            || !left.is_finite()
+            || !top.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || conf < 0.0
+            || text.is_empty()
+            || width <= 0.0
+            || height <= 0.0
+        {
             continue;
         }
         let right = (left + width).min(max_w);
         let bottom = (top + height).min(max_h);
+        if right <= 0.0 || bottom <= 0.0 {
+            continue;
+        }
         let left = left.clamp(0.0, right);
         let top = top.clamp(0.0, bottom);
         if right <= left || bottom <= top {
@@ -537,4 +549,23 @@ pub fn strip_cjk_spaces(input: &str) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod tsv_safety_tests {
+    use super::*;
+
+    #[test]
+    fn negative_out_of_bounds_and_nan_tsv_rows_are_ignored_without_panicking() {
+        let tsv = "\
+level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext
+5\t1\t1\t1\t1\t1\t-50\t10\t20\t12\t95\toffscreen
+5\t1\t1\t1\t1\t2\tNaN\t10\t20\t12\t95\tnan_left
+5\t1\t1\t1\t1\t3\t10\t10\tNaN\t12\t95\tnan_width
+5\t1\t1\t1\t1\t4\t10\t10\t30\t12\t95\tvalid
+";
+        let lines = parse_tsv_lines(tsv, 200.0, 100.0);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "valid");
+    }
 }
