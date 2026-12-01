@@ -48,12 +48,29 @@ impl State {
         )
         .expect("SHA-256 checksum")
         .to_string();
+        let pixels = image.pixels.clone();
         let published = match destination {
             Destination::Pin => {
                 let id = self.pin_capture(image.clone(), rect, source.clone())?;
                 Some(json!({"pinned":true,"rect":rect,"id":id}))
             }
             Destination::Discard | Destination::NoAutoSave => Some(json!({"ok":true,"rect":rect})),
+            Destination::Ocr => {
+                let display = gdk::Display::default()
+                    .ok_or_else(|| t("The desktop service is unavailable"))?;
+                let ocr_settings = clivuu_core::ocr::OcrSettings::from_values(settings);
+                let smart_paragraphs = ocr_settings.smart_paragraphs;
+                let doc = crate::infrastructure::ocr::recognize(
+                    pixels.clone(),
+                    ocr_settings,
+                    &self.pool,
+                    &self.work_cancel(),
+                )
+                .await?;
+                let text = doc.full_text(smart_paragraphs);
+                crate::platform::integration::clipboard::set_text(&display, &text);
+                Some(json!({"text":text,"rect":rect}))
+            }
             _ => None,
         };
         if records == 0 {
@@ -65,21 +82,41 @@ impl State {
                 return Ok(result.clone());
             }
         }
-        let png = crate::editor::export::encode(image.pixels, &self.pool, &self.work_cancel())
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-        let history_png = if records > 0 { png.clone() } else { vec![] };
-        let automatic_bytes = automatic_target.as_ref().map(|_| png.clone());
+        let needs_png = records > 0
+            || automatic_target.is_some()
+            || matches!(
+                destination,
+                Destination::Clipboard | Destination::Printer | Destination::Barcode
+            );
+        let shared_png = if needs_png {
+            Some(Arc::new(
+                crate::editor::export::encode(pixels.clone(), &self.pool, &self.work_cancel())
+                    .await
+                    .map_err(|e| format!("{e:?}"))?,
+            ))
+        } else {
+            None
+        };
         let mut result = if let Some(result) = published {
             result
         } else {
-            self.deliver(png, rect, destination, settings).await?
+            self.deliver_source(
+                Some(pixels.clone()),
+                shared_png.clone(),
+                rect,
+                destination,
+                settings,
+            )
+            .await?
         };
-        if result["cancelled"] != true && records > 0 {
+        if result["cancelled"] != true
+            && records > 0
+            && let Some(history_png) = shared_png.clone()
+        {
             {
                 let mut history = self.history.borrow_mut();
                 history.push(CaptureRecord {
-                    png: Arc::new(history_png),
+                    png: history_png,
                     rect,
                     source,
                 });
@@ -94,11 +131,16 @@ impl State {
             self.refresh_menus();
         }
         if result["cancelled"] != true
-            && let (Some(target), Some(bytes)) = (automatic_target, automatic_bytes)
+            && let Some(target) = automatic_target
             && result["path"].as_str().map(std::path::Path::new) != Some(target.as_path())
         {
             match self
-                .write_image_unique(bytes, target, clivuu_core::config::image_quality(settings))
+                .write_image_unique(
+                    Some(pixels),
+                    shared_png,
+                    target,
+                    clivuu_core::config::image_quality(settings),
+                )
                 .await
             {
                 Ok(path) => {
@@ -121,16 +163,27 @@ impl State {
         }
         Ok(result)
     }
-    pub(super) async fn deliver(
+    pub(super) async fn deliver_source(
         &self,
-        png: Vec<u8>,
+        pixels: Option<Arc<clivuu_core::image::RgbaImage>>,
+        png: Option<Arc<Vec<u8>>>,
         rect: Bounds,
         destination: Destination,
         settings: &serde_json::Map<String, Value>,
     ) -> Result<Value, String> {
         let display =
             gdk::Display::default().ok_or_else(|| t("The desktop service is unavailable"))?;
+        let require_png = || -> Option<Vec<u8>> { png.as_ref().map(|arc| arc.as_ref().clone()) };
         if matches!(destination, Destination::Printer | Destination::Barcode) {
+            let png_bytes = match require_png() {
+                Some(bytes) => bytes,
+                None => {
+                    let pixels = pixels.ok_or_else(|| t("Invalid desktop response"))?;
+                    crate::editor::export::encode(pixels, &self.pool, &self.work_cancel())
+                        .await
+                        .map_err(|e| format!("{e:?}"))?
+                }
+            };
             let directory = crate::infrastructure::temporary::Directory::new(
                 &self.pool,
                 "output",
@@ -138,7 +191,7 @@ impl State {
             )
             .await?;
             let path = directory
-                .write(&self.pool, png, &self.work_cancel())
+                .write(&self.pool, png_bytes, &self.work_cancel())
                 .await?;
             let text = if destination == Destination::Printer {
                 crate::infrastructure::process::output(
@@ -162,7 +215,12 @@ impl State {
         if destination == Destination::Quick {
             let target = saving::target(settings, Media::Image, Mode::Quick, &saving::now()?)?;
             let path = self
-                .write_image_unique(png, target, clivuu_core::config::image_quality(settings))
+                .write_image_unique(
+                    pixels,
+                    png,
+                    target,
+                    clivuu_core::config::image_quality(settings),
+                )
                 .await?;
             if settings["image-save-notify"] == true {
                 self.notifications.send_file(
@@ -214,20 +272,24 @@ impl State {
             let extension =
                 clivuu_core::saving::extension(&format, Media::Image).map_err(|e| e.to_string())?;
             let quality = clivuu_core::config::image_quality(settings);
-            let bytes = if extension == "png" {
-                png
+            let bytes = if extension == "png"
+                && let Some(bytes) = require_png()
+            {
+                bytes
             } else {
                 self.pool
                     .submit(move |token| {
                         token.check()?;
                         let mut encoded = Vec::new();
-                        clivuu_core::image::export::write(
-                            clivuu_core::image::export::Source::Png(&png),
-                            &format,
-                            quality,
-                            &mut encoded,
-                        )
-                        .map_err(|e| TaskError::Failed(e.to_string()))?;
+                        let source = if let Some(ref px) = pixels {
+                            clivuu_core::image::export::Source::Pixels(px)
+                        } else if let Some(ref bytes) = png {
+                            clivuu_core::image::export::Source::Png(bytes)
+                        } else {
+                            return Err(TaskError::Failed(t("Invalid desktop response")));
+                        };
+                        clivuu_core::image::export::write(source, &format, quality, &mut encoded)
+                            .map_err(|e| TaskError::Failed(e.to_string()))?;
                         Ok(encoded)
                     })
                     .map_err(|e| e.to_string())?
@@ -256,20 +318,25 @@ impl State {
             return Ok(json!({"path":file.path(),"rect":rect}));
         }
         if matches!(destination, Destination::Pin) {
-            let task = self
-                .pool
-                .submit(move |token| {
-                    token.check()?;
-                    let image = clivuu_core::image_ops::decode(&png)
-                        .map_err(|e| TaskError::Failed(e.to_string()))?;
-                    token.check()?;
-                    Ok(image)
-                })
-                .map_err(|e| e.to_string())?;
-            let image = gio::CancellableFuture::new(task.result(), self.work_cancel())
-                .await
-                .map_err(|_| t("Operation cancelled"))?
-                .map_err(|e| e.to_string())?;
+            let image = if let Some(pixels) = pixels {
+                Arc::try_unwrap(pixels).unwrap_or_else(|arc| (*arc).clone())
+            } else {
+                let png_bytes = png.ok_or_else(|| t("Invalid desktop response"))?;
+                let task = self
+                    .pool
+                    .submit(move |token| {
+                        token.check()?;
+                        let image = clivuu_core::image_ops::decode(&png_bytes)
+                            .map_err(|e| TaskError::Failed(e.to_string()))?;
+                        token.check()?;
+                        Ok(image)
+                    })
+                    .map_err(|e| e.to_string())?;
+                gio::CancellableFuture::new(task.result(), self.work_cancel())
+                    .await
+                    .map_err(|_| t("Operation cancelled"))?
+                    .map_err(|e| e.to_string())?
+            };
             self.pins.add(
                 crate::editor::frozen_image::FrozenImage::new(image).ok_or_else(|| {
                     t("The image exceeds 48 megapixels or has invalid dimensions")
@@ -281,25 +348,32 @@ impl State {
         if matches!(destination, Destination::Ocr) {
             let ocr_settings = clivuu_core::ocr::OcrSettings::from_values(settings);
             let smart_paragraphs = ocr_settings.smart_paragraphs;
-            let task = self
-                .pool
-                .submit(move |token| {
-                    token.check()?;
-                    let image = clivuu_core::image_ops::decode(&png)
-                        .map_err(|e| TaskError::Failed(e.to_string()))?;
-                    let doc = crate::infrastructure::ocr::recognize_blocking(
-                        &image,
-                        &ocr_settings,
-                        &token,
-                    )?;
-                    token.check()?;
-                    Ok(doc.full_text(smart_paragraphs))
-                })
-                .map_err(|e| e.to_string())?;
-            let text = gio::CancellableFuture::new(task.result(), self.work_cancel())
-                .await
-                .map_err(|_| t("Operation cancelled"))?
-                .map_err(|e| e.to_string())?;
+            let image = if let Some(pixels) = pixels {
+                pixels
+            } else {
+                let png_bytes = png.ok_or_else(|| t("Invalid desktop response"))?;
+                let task = self
+                    .pool
+                    .submit(move |token| {
+                        token.check()?;
+                        let image = clivuu_core::image_ops::decode(&png_bytes)
+                            .map_err(|e| TaskError::Failed(e.to_string()))?;
+                        Ok(Arc::new(image))
+                    })
+                    .map_err(|e| e.to_string())?;
+                gio::CancellableFuture::new(task.result(), self.work_cancel())
+                    .await
+                    .map_err(|_| t("Operation cancelled"))?
+                    .map_err(|e| e.to_string())?
+            };
+            let doc = crate::infrastructure::ocr::recognize(
+                image,
+                ocr_settings,
+                &self.pool,
+                &self.work_cancel(),
+            )
+            .await?;
+            let text = doc.full_text(smart_paragraphs);
             crate::platform::integration::clipboard::set_text(&display, &text);
             return Ok(json!({"text":text,"rect":rect}));
         }
@@ -307,22 +381,44 @@ impl State {
             return Ok(json!({"ok":true,"rect":rect}));
         }
         if matches!(destination, Destination::Clipboard) {
-            crate::platform::integration::clipboard::set_image(&display, png, None)?;
+            let png_bytes = match require_png() {
+                Some(bytes) => bytes,
+                None => {
+                    let pixels = pixels.ok_or_else(|| t("Invalid desktop response"))?;
+                    crate::editor::export::encode(pixels, &self.pool, &self.work_cancel())
+                        .await
+                        .map_err(|e| format!("{e:?}"))?
+                }
+            };
+            crate::platform::integration::clipboard::set_image(&display, png_bytes, None)?;
             return Ok(json!({"ok":true,"rect":rect,"action":"clipboard"}));
         }
         Err(t("Invalid desktop response"))
     }
     async fn write_image_unique(
         &self,
-        png: Vec<u8>,
+        pixels: Option<Arc<clivuu_core::image::RgbaImage>>,
+        png: Option<Arc<Vec<u8>>>,
         target: std::path::PathBuf,
         quality: i32,
     ) -> Result<std::path::PathBuf, String> {
+        let is_png_target = target
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"));
         let task = self
             .pool
             .submit(move |token| {
                 token.check()?;
-                saving::write_unique(&png, &target, quality).map_err(TaskError::Failed)
+                if is_png_target && let Some(ref bytes) = png {
+                    saving::write_unique(bytes, &target, quality).map_err(TaskError::Failed)
+                } else if let Some(ref px) = pixels {
+                    saving::write_unique_pixels(px, &target, quality).map_err(TaskError::Failed)
+                } else if let Some(ref bytes) = png {
+                    saving::write_unique(bytes, &target, quality).map_err(TaskError::Failed)
+                } else {
+                    Err(TaskError::Failed(t("Invalid desktop response")))
+                }
             })
             .map_err(|e| e.to_string())?;
         gio::CancellableFuture::new(task.result(), self.work_cancel())
@@ -381,8 +477,16 @@ impl State {
                 }
                 return Ok(());
             }
-            Output::ReplacePin => return self.replace_pin(id).await,
+            Output::ReplacePin => {
+                if self.busy.get() {
+                    return Err(t("A capture or import session is already in progress"));
+                }
+                return self.replace_pin(id).await;
+            }
             _ => {}
+        }
+        if matches!(action, Output::Save) && self.busy.get() {
+            return Err(t("A capture or import session is already in progress"));
         }
         if self
             .pins
@@ -391,21 +495,34 @@ impl State {
         {
             return Ok(());
         }
-        let task = self
-            .pool
-            .submit(|_| config::read().map_err(|e| TaskError::Failed(e.to_string())))
-            .map_err(|e| e.to_string())?;
-        let settings = task.result().await.map_err(|e| e.to_string())?;
-        let (png, rect, origin) = self.pins.selection_png(id, &self.work_cancel()).await?;
+        let settings = if let Some(config) = self.configuration.borrow().as_ref() {
+            config.values()
+        } else {
+            let task = self
+                .pool
+                .submit(|_| config::read().map_err(|e| TaskError::Failed(e.to_string())))
+                .map_err(|e| e.to_string())?;
+            task.result().await.map_err(|e| e.to_string())?
+        };
+        let (pixels, rect, origin) = self.pins.selection_rgba(id, &self.work_cancel()).await?;
         if matches!(action, Output::Copy) {
+            let png = crate::editor::export::encode(pixels, &self.pool, &self.work_cancel())
+                .await
+                .map_err(|e| format!("{e:?}"))?;
             let display =
                 gdk::Display::default().ok_or_else(|| t("The desktop service is unavailable"))?;
             let origin = origin.map(|id| format!("{}:{id}", std::process::id()));
             crate::platform::integration::clipboard::set_image(&display, png, origin.as_deref())?;
             return Ok(());
         }
-        self.deliver(png, rect, Destination::Toolbar.resolve(action)?, &settings)
-            .await?;
+        self.deliver_source(
+            Some(pixels),
+            None,
+            rect,
+            Destination::Toolbar.resolve(action)?,
+            &settings,
+        )
+        .await?;
         Ok(())
     }
 }

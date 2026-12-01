@@ -147,11 +147,26 @@ impl Configuration {
         Ok(())
     }
     pub fn reset(self: &Rc<Self>, keys: &[String]) {
-        let schema = config::schema();
-        for key in keys {
-            if let Some(spec) = schema.get(key) {
-                let _ = self.set(key, spec["default"].clone());
+        let schema = config::schema_ref();
+        let mut changed = false;
+        {
+            let mut values = self.values.borrow_mut();
+            let mut pending = self.pending.borrow_mut();
+            for key in keys {
+                if let Some(spec) = schema.get(key)
+                    && let Ok(value) = config::normalize(key, spec["default"].clone())
+                    && values.get(key) != Some(&value)
+                {
+                    values.insert(key.clone(), value.clone());
+                    pending.insert(key.clone(), value);
+                    changed = true;
+                }
             }
+        }
+        if changed {
+            self.epoch.set(self.epoch.get().wrapping_add(1));
+            self.notify();
+            self.schedule();
         }
     }
     fn schedule(self: &Rc<Self>) {
@@ -227,7 +242,6 @@ impl Configuration {
             guard.in_flight = None;
         }
         drop(guard);
-        self.reload();
         Ok(())
     }
     pub async fn current(self: &Rc<Self>) -> Result<Values, String> {

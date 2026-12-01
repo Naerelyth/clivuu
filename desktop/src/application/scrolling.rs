@@ -452,7 +452,10 @@ pub async fn run(
                 }
                 Command::AutoCrop(enabled) => {
                     auto_crop = enabled;
-                    document.lock().unwrap().set_auto_crop(enabled);
+                    document
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .set_auto_crop(enabled);
                     if let Some(config) = live.as_ref()
                         && config
                             .values()
@@ -719,7 +722,7 @@ pub async fn run(
                             }
                         }
                         let (can_crop, need_clean) = {
-                            let doc = document.lock().unwrap();
+                            let doc = document.lock().unwrap_or_else(|e| e.into_inner());
                             (
                                 doc.can_crop_to_view(is_start),
                                 doc.crop_needs_clean_anchor(is_start),
@@ -758,7 +761,7 @@ pub async fn run(
                             progress = updated;
                         }
                         pool.submit(move |_| {
-                            let mut document = document.lock().unwrap();
+                            let mut document = document.lock().unwrap_or_else(|e| e.into_inner());
                             document
                                 .crop_to_view(is_start)
                                 .map_err(|e| TaskError::Failed(e.to_string()))?;

@@ -119,22 +119,55 @@ pub fn section_keys(section: &str) -> Vec<String> {
 }
 
 pub(super) fn publish_file(source: &Path, destination: &Path) -> io::Result<()> {
-    let source = std::ffi::CString::new(source.as_os_str().as_bytes())?;
-    let destination = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
+    let source_c = std::ffi::CString::new(source.as_os_str().as_bytes())?;
+    let destination_c = std::ffi::CString::new(destination.as_os_str().as_bytes())?;
     // SAFETY: both paths remain owned and NUL-terminated; no-replace is atomic.
     let result = unsafe {
         libc::renameat2(
             libc::AT_FDCWD,
-            source.as_ptr(),
+            source_c.as_ptr(),
             libc::AT_FDCWD,
-            destination.as_ptr(),
+            destination_c.as_ptr(),
             libc::RENAME_NOREPLACE,
         )
     };
     if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    if !matches!(
+        err.raw_os_error(),
+        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+    ) {
+        return Err(err);
+    }
+    // FUSE/NFS/SMB/exFAT filesystems that lack `renameat2(RENAME_NOREPLACE)` can
+    // still publish atomically via `link` + `unlink`, or `O_CREAT|O_EXCL` copy.
+    match fs::hard_link(source, destination) {
+        Ok(()) => {
+            let _ = fs::remove_file(source);
+            Ok(())
+        }
+        Err(link_err)
+            if matches!(
+                link_err.raw_os_error(),
+                Some(libc::EPERM | libc::EOPNOTSUPP | libc::EXDEV)
+            ) =>
+        {
+            let mut dest = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(destination)?;
+            let mut src = fs::File::open(source)?;
+            if let Err(copy_err) = io::copy(&mut src, &mut dest) {
+                drop(dest);
+                let _ = fs::remove_file(destination);
+                return Err(copy_err);
+            }
+            let _ = fs::remove_file(source);
+            Ok(())
+        }
+        Err(link_err) => Err(link_err),
     }
 }
 struct Staging {
@@ -174,19 +207,36 @@ impl Drop for Staging {
     }
 }
 pub fn write_unique(png: &[u8], target: &Path, quality: i32) -> Result<PathBuf, String> {
+    write_unique_source(
+        clivuu_core::image::export::Source::Png(png),
+        target,
+        quality,
+    )
+}
+pub fn write_unique_pixels(
+    pixels: &clivuu_core::image::RgbaImage,
+    target: &Path,
+    quality: i32,
+) -> Result<PathBuf, String> {
+    write_unique_source(
+        clivuu_core::image::export::Source::Pixels(pixels),
+        target,
+        quality,
+    )
+}
+fn write_unique_source(
+    source: clivuu_core::image::export::Source<'_>,
+    target: &Path,
+    quality: i32,
+) -> Result<PathBuf, String> {
     let stage = Staging::new(target).map_err(|e| e.to_string())?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&stage.file)
         .map_err(|e| e.to_string())?;
-    clivuu_core::image::export::write(
-        clivuu_core::image::export::Source::Png(png),
-        target,
-        quality,
-        &mut file,
-    )
-    .map_err(|e| e.to_string())?;
+    clivuu_core::image::export::write(source, target, quality, &mut file)
+        .map_err(|e| e.to_string())?;
     stage.commit(target).map_err(|e| e.to_string())
 }
 pub fn unused(target: &Path) -> Result<PathBuf, String> {

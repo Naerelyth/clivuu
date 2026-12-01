@@ -134,12 +134,16 @@ pub struct Pins {
     pub preferences: RefCell<clivuu_core::pins::preferences::Preferences>,
     flashing: RefCell<Option<(Vec<u64>, i64)>>,
     flash_timer: RefCell<Option<glib::SourceId>>,
+    changed_timer: RefCell<Option<glib::SourceId>>,
     feedback: RefCell<feedback::Feedback>,
     ocr_subscription: RefCell<Option<crate::infrastructure::ocr::OcrSubscription>>,
 }
 impl Drop for Pins {
     fn drop(&mut self) {
         if let Some(timer) = self.flash_timer.take() {
+            timer.remove();
+        }
+        if let Some(timer) = self.changed_timer.take() {
             timer.remove();
         }
         if let Some((clock, id)) = self.pending_input.take() {
@@ -205,6 +209,7 @@ impl Pins {
             preferences: RefCell::new(Default::default()),
             flashing: RefCell::new(None),
             flash_timer: RefCell::new(None),
+            changed_timer: RefCell::new(None),
             feedback: RefCell::new(Default::default()),
             ocr_subscription: RefCell::new(None),
         });
@@ -381,8 +386,38 @@ impl Pins {
         Ok(id)
     }
     fn changed(&self) {
+        if let Some(timer) = self.changed_timer.borrow_mut().take() {
+            timer.remove();
+        }
         self.revision.set(self.revision.get().wrapping_add(1));
         (self.callback)(Event::Changed);
+    }
+    fn changed_debounced(self: &Rc<Self>) {
+        self.revision.set(self.revision.get().wrapping_add(1));
+        if let Some(timer) = self.changed_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let timer =
+            glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+                if let Some(this) = weak.upgrade() {
+                    this.changed_timer.borrow_mut().take();
+                    (this.callback)(Event::Changed);
+                }
+            });
+        self.changed_timer.replace(Some(timer));
+    }
+    fn sync_coalesced(self: &Rc<Self>) {
+        let surface = self
+            .hosts
+            .borrow()
+            .as_ref()
+            .and_then(|h| h.surfaces.first().cloned());
+        if let Some(surface) = surface {
+            self.request_sync(&surface);
+        } else {
+            self.sync();
+        }
     }
     fn ensure_hosts(self: &Rc<Self>) -> Result<(), String> {
         if self.hosts.borrow().is_some() {
@@ -899,11 +934,24 @@ impl Pins {
         }
         self.sync();
     }
+    fn clear_pin_transient_state(&self, id: u64) {
+        self.selected_pins.borrow_mut().retain(|&p| p != id);
+        if self.drag.borrow().as_ref().is_some_and(|d| d.id == id) {
+            self.drag.borrow_mut().take();
+        }
+        if self.ocr_drag.get().is_some_and(|(ocr_id, _)| ocr_id == id) {
+            self.ocr_drag.set(None);
+        }
+        if let Some((ids, _)) = self.flashing.borrow_mut().as_mut() {
+            ids.retain(|&p| p != id);
+        }
+    }
     pub fn close(self: &Rc<Self>, id: u64) {
         self.close_menu();
         if self.active.get() == Some(id) {
             self.toolbar(None);
         }
+        self.clear_pin_transient_state(id);
         self.board
             .borrow_mut()
             .close(id, (glib::real_time() / 1000) as u64);
@@ -919,6 +967,7 @@ impl Pins {
         if self.active.get() == Some(id) {
             self.toolbar(None);
         }
+        self.clear_pin_transient_state(id);
         self.board.borrow_mut().destroy(id);
         if self.highlighted.get() == Some(id) {
             self.highlight(None);
@@ -1146,26 +1195,29 @@ impl Pins {
         }
         Ok(())
     }
-    pub async fn png(
+    pub async fn rgba_image(
         self: &Rc<Self>,
         id: u64,
         cancel: &gio::Cancellable,
-    ) -> Result<Vec<u8>, String> {
-        if self
+    ) -> Result<Arc<clivuu_core::image::RgbaImage>, String> {
+        let filter = self
             .board
             .borrow()
             .get(id)
-            .is_some_and(|p| p.grayscale || p.inverted)
-        {
-            self.ensure_editor(id)?;
-            self.sync();
-        }
-        let state = {
+            .map(|p| editor::filter::Filter {
+                grayscale: p.grayscale,
+                invert: p.inverted,
+            })
+            .unwrap_or_default();
+        let (scene, pixels) = {
             let data = self.data.borrow();
             let d = data.get(&id).ok_or_else(|| t("Invalid saved pin data"))?;
-            d.views.first().map(|view| view.scene().clone())
+            (
+                d.views.first().map(|view| view.scene().clone()),
+                d.image.pixels.clone(),
+            )
         };
-        if let Some(scene) = state {
+        if let Some(scene) = scene {
             let renderer = self
                 .hosts
                 .borrow()
@@ -1173,27 +1225,37 @@ impl Pins {
                 .and_then(|h| h.surfaces.first())
                 .and_then(|s| s.window.renderer())
                 .ok_or_else(|| t("The desktop service is unavailable"))?;
-            return editor::export::png(&scene, &renderer, None, &self.pool, cancel)
+            let frame = editor::export::frame(&scene, &renderer, None, &self.pool, cancel)
                 .await
-                .map_err(|e| format!("{e:?}"));
+                .map_err(|e| format!("{e:?}"))?;
+            return Ok(frame.pixels);
         }
-        let pixels = self.data.borrow().get(&id).unwrap().image.pixels.clone();
+        if !filter.grayscale && !filter.invert {
+            return Ok(pixels);
+        }
         let task = self
             .pool
             .submit(move |token| {
                 token.check()?;
-                let mut png = std::io::Cursor::new(vec![]);
-                pixels
-                    .write_to(&mut png, clivuu_core::image::ImageFormat::Png)
-                    .map_err(|e| TaskError::Failed(e.to_string()))?;
+                let filtered = filter.apply_rgba(&pixels);
                 token.check()?;
-                Ok(png.into_inner())
+                Ok(Arc::new(filtered))
             })
             .map_err(|e| e.to_string())?;
         gio::CancellableFuture::new(task.result(), cancel.clone())
             .await
             .map_err(|_| t("Operation cancelled"))?
             .map_err(|e| e.to_string())
+    }
+    pub async fn png(
+        self: &Rc<Self>,
+        id: u64,
+        cancel: &gio::Cancellable,
+    ) -> Result<Vec<u8>, String> {
+        let pixels = self.rgba_image(id, cancel).await?;
+        editor::export::encode(pixels, &self.pool, cancel)
+            .await
+            .map_err(|e| format!("{e:?}"))
     }
     pub async fn edit_action(
         self: &Rc<Self>,
@@ -1211,8 +1273,68 @@ impl Pins {
         if !matches!(action, Output::Apply | Output::Close) && !transformed {
             return Ok(false);
         }
-        if transformed {
-            self.ensure_editor(id)?;
+        // Fast path: rotate/flip unannotated pins directly on the worker pool
+        // without permanently allocating an EditorDocument and EditorViews.
+        let direct_transform = transformed
+            && self
+                .data
+                .borrow()
+                .get(&id)
+                .is_some_and(|d| d.editor.is_none());
+        if direct_transform {
+            let (pixels, version) = {
+                let data = self.data.borrow();
+                let d = data.get(&id).ok_or_else(|| t("Invalid saved pin data"))?;
+                (d.image.pixels.clone(), d.version)
+            };
+            let task = self
+                .pool
+                .submit(move |token| {
+                    token.check()?;
+                    let result = match action {
+                        Output::RotateRight => clivuu_core::image::imageops::rotate90(&*pixels),
+                        Output::RotateLeft => clivuu_core::image::imageops::rotate270(&*pixels),
+                        Output::FlipHorizontal => {
+                            clivuu_core::image::imageops::flip_horizontal(&*pixels)
+                        }
+                        Output::FlipVertical => {
+                            clivuu_core::image::imageops::flip_vertical(&*pixels)
+                        }
+                        _ => unreachable!(),
+                    };
+                    token.check()?;
+                    Ok(result)
+                })
+                .map_err(|e| e.to_string())?;
+            let pixels = gio::CancellableFuture::new(task.result(), cancel.clone())
+                .await
+                .map_err(|_| t("Operation cancelled"))?
+                .map_err(|e| e.to_string())?;
+            let image = FrozenImage::new(pixels).ok_or_else(|| t("Invalid saved pin data"))?;
+            {
+                let mut data = self.data.borrow_mut();
+                let d = data
+                    .get_mut(&id)
+                    .ok_or_else(|| t("Invalid saved pin data"))?;
+                if d.editor.is_some() || d.version != version {
+                    return Err(t("Operation cancelled"));
+                }
+                for widget in &d.widgets {
+                    widget.source(&image.texture);
+                }
+                d.ocr.deactivate();
+                d.version += 1;
+                d.image = image;
+                d.stored = None;
+            }
+            if matches!(action, Output::RotateLeft | Output::RotateRight)
+                && let Some(pin) = self.board.borrow_mut().get_mut(id)
+            {
+                std::mem::swap(&mut pin.width, &mut pin.height);
+            }
+            self.changed();
+            self.sync();
+            return Ok(true);
         }
         let state = {
             let data = self.data.borrow();
@@ -1359,11 +1481,21 @@ impl Pins {
         self.toolbar(None);
     }
     pub fn shutdown(self: &Rc<Self>) {
+        if let Some(timer) = self.flash_timer.borrow_mut().take() {
+            timer.remove();
+        }
+        if let Some(timer) = self.changed_timer.borrow_mut().take() {
+            timer.remove();
+        }
         if let Some((clock, id)) = self.pending_input.borrow_mut().take() {
             clock.disconnect(id);
         }
         self.close_menu();
         self.active.set(None);
+        self.highlighted.set(None);
+        self.selected_pins.borrow_mut().clear();
+        self.ocr_drag.set(None);
+        self.flashing.borrow_mut().take();
         self.feedback.replace(Default::default());
         self.drag.borrow_mut().take();
         self.data.borrow_mut().clear();
@@ -1681,8 +1813,8 @@ impl Pins {
                                     this.changed();
                                     this.sync();
                                 }
-                                7 => this.close(id),
-                                8 => this.destroy(id),
+                                7 => (this.callback)(Event::Output(id, Output::ClosePin)),
+                                8 => (this.callback)(Event::Output(id, Output::DestroyPin)),
                                 9 => (this.callback)(Event::Paste),
                                 11 => {
                                     let _ = this.copy_pin_ocr_text(id, true);
@@ -1933,7 +2065,7 @@ impl Pins {
         let Some(text) = text else {
             return false;
         };
-        self.display.clipboard().set_text(&text);
+        crate::platform::integration::clipboard::set_text(&self.display, &text);
         self.show_feedback(id, t("Copied"));
         self.update_feedback();
         true

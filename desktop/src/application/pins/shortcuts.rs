@@ -257,11 +257,11 @@ impl Pins {
         self.sync();
         Ok(())
     }
-    pub async fn selection_png(
+    pub async fn selection_rgba(
         self: &Rc<Self>,
         id: u64,
         cancel: &gio::Cancellable,
-    ) -> Result<(Vec<u8>, Bounds, Option<u64>), String> {
+    ) -> Result<(Arc<clivuu_core::image::RgbaImage>, Bounds, Option<u64>), String> {
         let ids = self.shortcut_targets(id);
         let layout = {
             let board = self.board.borrow();
@@ -274,44 +274,43 @@ impl Pins {
         };
         if layout.len() == 1 {
             let (id, rect, _) = layout[0];
-            return Ok((self.png(id, cancel).await?, rect, Some(id)));
+            return Ok((self.rgba_image(id, cancel).await?, rect, Some(id)));
         }
         let mut layers = vec![];
         for (id, rect, opacity) in layout {
-            layers.push((self.png(id, cancel).await?, rect, opacity));
+            let pixels = self.rgba_image(id, cancel).await?;
+            layers.push((pixels, rect, opacity));
         }
         let task = self
             .pool
             .submit(move |token| {
-                let mut decoded = vec![];
-                for (bytes, rect, opacity) in layers {
+                let mut owned = Vec::with_capacity(layers.len());
+                for (pixels, rect, opacity) in layers {
                     token.check()?;
-                    decoded.push((
-                        clivuu_core::image_ops::decode(&bytes)
-                            .map_err(|e| TaskError::Failed(e.to_string()))?,
-                        rect,
-                        opacity,
-                    ));
+                    let image = Arc::try_unwrap(pixels).unwrap_or_else(|arc| (*arc).clone());
+                    owned.push((image, rect, opacity));
                 }
                 token.check()?;
-                let (image, rect) = clivuu_core::compose::pins(&decoded)
+                let (image, rect) = clivuu_core::compose::pins(&owned)
                     .map_err(|e| TaskError::Failed(e.to_string()))?;
-                token.check()?;
-                let mut png = vec![];
-                clivuu_core::image::export::write(
-                    clivuu_core::image::export::Source::Pixels(&image),
-                    std::path::Path::new("pins.png"),
-                    100,
-                    &mut png,
-                )
-                .map_err(|e| TaskError::Failed(e.to_string()))?;
-                Ok((png, rect, None))
+                Ok((Arc::new(image), rect, None))
             })
             .map_err(|e| e.to_string())?;
         gio::CancellableFuture::new(task.result(), cancel.clone())
             .await
             .map_err(|_| t("Operation cancelled"))?
             .map_err(|e| e.to_string())
+    }
+    pub async fn selection_png(
+        self: &Rc<Self>,
+        id: u64,
+        cancel: &gio::Cancellable,
+    ) -> Result<(Vec<u8>, Bounds, Option<u64>), String> {
+        let (image, rect, origin) = self.selection_rgba(id, cancel).await?;
+        let png = editor::export::encode(image, &self.pool, cancel)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        Ok((png, rect, origin))
     }
     pub fn shortcut_targets(&self, id: u64) -> Vec<u64> {
         let board = self.board.borrow();

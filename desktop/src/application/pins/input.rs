@@ -237,7 +237,11 @@ impl Pins {
                 return;
             }
             this.reconcile_pointer_activation();
-            if let Some(id) = this.active.get().or(this.board.borrow().selected) {
+            let alt_held = ctrl
+                .current_event_state()
+                .contains(gdk::ModifierType::ALT_MASK)
+                || this.lens.borrow().alt != 0;
+            if alt_held && let Some(id) = this.active.get().or(this.board.borrow().selected) {
                 this.update_lens(id);
             }
 
@@ -247,10 +251,6 @@ impl Pins {
                 apply_cursor("default");
                 return;
             }
-            let alt_held = ctrl
-                .current_event_state()
-                .contains(gdk::ModifierType::ALT_MASK)
-                || this.lens.borrow().alt != 0;
             let board = this.board.borrow();
             let hit_pin = board.hit(point).and_then(|id| board.get(id));
             let edge = hit_pin.map(|p| p.edge(point)).unwrap_or([false; 4]);
@@ -369,10 +369,16 @@ impl Pins {
             MouseAction::Thumbnail => settings.thumbnail(pin),
             _ => unreachable!(),
         }
+        let wheel_coalesced = matches!(action, MouseAction::Zoom | MouseAction::Opacity);
         drop(settings);
         drop(board);
-        self.changed();
-        self.sync();
+        if wheel_coalesced {
+            self.changed_debounced();
+            self.sync_coalesced();
+        } else {
+            self.changed();
+            self.sync();
+        }
     }
 
     pub(super) fn pin_ocr_line_at(&self, id: u64, rect: Bounds, point: [f64; 2]) -> Option<usize> {

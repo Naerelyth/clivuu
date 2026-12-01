@@ -406,7 +406,13 @@ impl State {
                     let is_files =
                         mime == "text/uri-list" || mime == "x-special/gnome-copied-files";
                     if is_files {
-                        let paths = paths(bytes, mime.starts_with("x-special"))?;
+                        let paths = match paths(bytes, mime.starts_with("x-special")) {
+                            Ok(paths) => paths,
+                            Err(err) => {
+                                last_error = Some(err);
+                                continue;
+                            }
+                        };
                         if paths.is_empty() {
                             continue;
                         }

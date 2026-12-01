@@ -24,6 +24,7 @@ struct Pending {
 }
 pub(super) struct Playback {
     pool: Rc<TaskPool>,
+    configuration: Option<Rc<crate::infrastructure::configuration::Configuration>>,
     file: Arc<RecordingFile>,
     info: MaterialInfo,
     player: Arc<Player>,
@@ -50,6 +51,7 @@ impl Playback {
     )]
     pub fn new(
         pool: Rc<TaskPool>,
+        configuration: Option<Rc<crate::infrastructure::configuration::Configuration>>,
         file: Arc<RecordingFile>,
         info: MaterialInfo,
         player: Arc<Player>,
@@ -69,6 +71,7 @@ impl Playback {
         })?;
         let this = Rc::new(Self {
             pool,
+            configuration,
             file,
             info: info.clone(),
             player,
@@ -299,14 +302,23 @@ impl Playback {
         quick: bool,
         copy: bool,
     ) -> Result<Option<(PathBuf, bool)>, String> {
-        let task = self
-            .pool
-            .submit(|_| clivuu_core::config::read().map_err(|e| TaskError::Failed(e.to_string())))
-            .map_err(|e| e.to_string())?;
-        let settings = task.result().await.map_err(|e| e.to_string())?;
+        let settings = if let Some(config) = self.configuration.as_ref() {
+            config.values()
+        } else {
+            let task = loop {
+                match self.pool.submit(|_| {
+                    clivuu_core::config::read().map_err(|e| TaskError::Failed(e.to_string()))
+                }) {
+                    Ok(task) => break task,
+                    Err(TaskError::Busy) => glib::timeout_future(Duration::from_millis(25)).await,
+                    Err(e) => return Err(e.to_string()),
+                }
+            };
+            task.result().await.map_err(|e| e.to_string())?
+        };
         let context = saving::now()?;
         let format = self.controls.format();
-        let (destination, format, replace) = if copy {
+        let (destination, format, replace, prune_cache_root) = if copy {
             let root = clivuu_core::config::directory("XDG_CACHE_HOME", ".cache")
                 .map_err(|e| e.to_string())?;
             (
@@ -317,18 +329,27 @@ impl Playback {
                 )),
                 format,
                 false,
+                Some(root),
             )
         } else if quick {
             let path = saving::target(&settings, Media::Video, saving::Mode::Quick, &context)?
                 .with_extension(format.extension());
-            let task = self
-                .pool
-                .submit(move |_| saving::unused(&path).map_err(TaskError::Failed))
-                .map_err(|e| e.to_string())?;
+            let task = loop {
+                let candidate = path.clone();
+                match self
+                    .pool
+                    .submit(move |_| saving::unused(&candidate).map_err(TaskError::Failed))
+                {
+                    Ok(task) => break task,
+                    Err(TaskError::Busy) => glib::timeout_future(Duration::from_millis(25)).await,
+                    Err(e) => return Err(e.to_string()),
+                }
+            };
             (
                 task.result().await.map_err(|e| e.to_string())?,
                 format,
                 false,
+                None,
             )
         } else {
             self.controls.suspend(true);
@@ -353,7 +374,7 @@ impl Playback {
                 &std::path::Path::new("recording").with_extension(selected.extension),
             )
             .ok_or_else(|| t("Choose a WebM, MP4 or GIF file name"))?;
-            (path, format, true)
+            (path, format, true, None)
         };
         if self.closing.get() {
             return Ok(None);
@@ -363,10 +384,18 @@ impl Playback {
         let info = self.info.clone();
         let edit = self.edit.borrow().clone();
         let progress = self.progress.clone();
-        let task = self
-            .pool
-            .submit(move |token| {
-                export::encode(
+        let task = loop {
+            if self.closing.get() {
+                return Ok(None);
+            }
+            let file = file.clone();
+            let info = info.clone();
+            let edit = edit.clone();
+            let destination = destination.clone();
+            let progress = progress.clone();
+            let prune_root = prune_cache_root.clone();
+            match self.pool.submit_heavy(move |token| {
+                let encoded = export::encode(
                     &file,
                     export::Export {
                         info: &info,
@@ -378,9 +407,31 @@ impl Playback {
                     },
                     &token,
                 )
-                .map_err(TaskError::Failed)
-            })
-            .map_err(|e| e.to_string())?;
+                .map_err(TaskError::Failed)?;
+                // Keep only the latest clipboard recording in `$XDG_CACHE_HOME` so
+                // repeated copies never accumulate unbounded video files on disk.
+                if let Some(root) = prune_root
+                    && let Ok(entries) = std::fs::read_dir(&root)
+                {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path != encoded
+                            && path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(|n| n.starts_with("clipboard-recording-"))
+                        {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                    }
+                }
+                Ok(encoded)
+            }) {
+                Ok(task) => break task,
+                Err(TaskError::Busy) => glib::timeout_future(Duration::from_millis(25)).await,
+                Err(e) => return Err(e.to_string()),
+            }
+        };
         self.export_cancel.replace(Some(task.cancellation()));
         let path = match task.result().await {
             Ok(path) => path,

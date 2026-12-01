@@ -53,7 +53,7 @@ pub(super) async fn append(
     let task = pool.submit(move |token| {
         token.check()?;
         let masks = pixel_masks(&pixels, rect, excluded);
-        let mut document = document.lock().unwrap();
+        let mut document = document.lock().unwrap_or_else(|e| e.into_inner());
         let before = document.cursor_offset();
         let had_frames = document.frames() > 0;
         let progress = match document.push_masked_arc_at(pixels, masks, rect) {
@@ -96,7 +96,7 @@ pub(super) async fn reanchor(
     let task = pool.submit(move |token| {
         token.check()?;
         let masks = pixel_masks(&pixels, rect, excluded);
-        let mut document = document.lock().unwrap();
+        let mut document = document.lock().unwrap_or_else(|e| e.into_inner());
         let progress = match document.reanchor_masked_at((*pixels).clone(), masks, Some(rect)) {
             Ok(progress) => progress,
             Err(error) => {
@@ -147,7 +147,7 @@ pub(super) async fn repairs(
     pool: &TaskPool,
 ) -> Result<Vec<clivuu_core::scrolling::Repair>, String> {
     let document = document.clone();
-    pool.submit(move |_| Ok(document.lock().unwrap().repairs()))
+    pool.submit(move |_| Ok(document.lock().unwrap_or_else(|e| e.into_inner()).repairs()))
         .map_err(|e| e.to_string())?
         .result()
         .await

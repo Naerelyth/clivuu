@@ -221,7 +221,7 @@ pub async fn recognize(
     cancel: &gio::Cancellable,
 ) -> Result<OcrDocument, String> {
     let task = pool
-        .submit(move |token| recognize_blocking(&image, &settings, &token))
+        .submit_heavy(move |token| recognize_blocking(&image, &settings, &token))
         .map_err(|e| e.to_string())?;
     gio::CancellableFuture::new(task.result(), cancel.clone())
         .await

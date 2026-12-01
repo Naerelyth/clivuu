@@ -91,6 +91,7 @@ pub struct Recording {
     self_weak: std::rc::Weak<Recording>,
     playback: RefCell<Option<Rc<playback::Playback>>>,
     appearance: RefCell<Option<crate::ui::recording::Appearance>>,
+    configuration: RefCell<Option<Rc<crate::infrastructure::configuration::Configuration>>>,
     rerecord: RefCell<Option<Rerecord>>,
     shutting_down: Cell<bool>,
     pool: Rc<TaskPool>,
@@ -117,6 +118,7 @@ impl Recording {
             self_weak: weak.clone(),
             playback: RefCell::new(None),
             appearance: RefCell::new(None),
+            configuration: RefCell::new(None),
             rerecord: RefCell::new(None),
             shutting_down: Cell::new(false),
             pool,
@@ -137,6 +139,12 @@ impl Recording {
             start_choice: RefCell::new(None),
             inputs: RefCell::new(Default::default()),
         })
+    }
+    pub fn set_configuration(
+        &self,
+        configuration: Rc<crate::infrastructure::configuration::Configuration>,
+    ) {
+        self.configuration.replace(Some(configuration));
     }
     pub fn set_appearance(&self, appearance: crate::ui::recording::Appearance) {
         self.appearance.replace(Some(appearance.clone()));
@@ -212,10 +220,16 @@ impl Recording {
             }
         };
         if session.scope.token.is_cancelled() {
+            let _ = self.discard_running(running).await;
             self.completion.borrow().complete(Ok(None));
             return Ok(None);
         }
-        let path = running.lock().unwrap().file.destination.clone();
+        let path = running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .file
+            .destination
+            .clone();
         let weak = Rc::downgrade(self);
         let timer = glib::timeout_add_local(Duration::from_millis(250), move || {
             let Some(recording) = weak.upgrade() else {
@@ -298,42 +312,50 @@ impl Recording {
                     RecordingFile::prepare(destination, memory, limit, output.replace)
                         .map_err(TaskError::Failed)?,
                 );
-                std::fs::write(
-                    file.path.with_file_name("material.json"),
-                    serde_json::to_vec_pretty(&serde_json::json!({"version":1,"tracks":tracks}))
+                let result = (|| -> Result<Arc<Mutex<Running>>, TaskError> {
+                    std::fs::write(
+                        file.path.with_file_name("material.json"),
+                        serde_json::to_vec_pretty(
+                            &serde_json::json!({"version":1,"tracks":tracks}),
+                        )
                         .map_err(|e| TaskError::Failed(e.to_string()))?,
-                )
-                .map_err(|e| TaskError::Failed(e.to_string()))?;
-                let lease = pipeline(&encoding::description(fps), &stream, fd)?;
-                let pipe = lease.pipeline.as_ref().unwrap();
-                encoding::configure_crop(pipe, &stream, rect).map_err(TaskError::Failed)?;
-                encoding::attach_audio(pipe, &audio).map_err(TaskError::Failed)?;
-                let source = pipe.by_name("source").unwrap();
-                // Damage-only streams otherwise turn a minute of an unchanged
-                // desktop into a single-frame, millisecond-long video.
-                if source.find_property("keepalive-time").is_some() {
-                    source.set_property("keepalive-time", 100i32);
-                }
-                if source.find_property("resend-last").is_some() {
-                    source.set_property("resend-last", true);
-                }
+                    )
+                    .map_err(|e| TaskError::Failed(e.to_string()))?;
+                    let lease = pipeline(&encoding::description(fps), &stream, fd)?;
+                    let pipe = lease.pipeline.as_ref().unwrap();
+                    encoding::configure_crop(pipe, &stream, rect).map_err(TaskError::Failed)?;
+                    encoding::attach_audio(pipe, &audio).map_err(TaskError::Failed)?;
+                    let source = pipe.by_name("source").unwrap();
+                    // Damage-only streams otherwise turn a minute of an unchanged
+                    // desktop into a single-frame, millisecond-long video.
+                    if source.find_property("keepalive-time").is_some() {
+                        source.set_property("keepalive-time", 100i32);
+                    }
+                    if source.find_property("resend-last").is_some() {
+                        source.set_property("resend-last", true);
+                    }
 
-                pipe.by_name("output").unwrap().set_property(
-                    "location",
-                    file.path.to_str().ok_or_else(|| {
-                        TaskError::Failed(t("The recording output must be an absolute path"))
-                    })?,
-                );
-                pipe.set_state(gst::State::Playing).map_err(|_| {
-                    TaskError::Failed(t("Cannot start the GStreamer recording pipeline"))
-                })?;
-                token.check()?;
-                Ok(Arc::new(Mutex::new(Running {
-                    lease,
-                    file,
-                    tracks,
-                    format: output.format,
-                })))
+                    pipe.by_name("output").unwrap().set_property(
+                        "location",
+                        file.path.to_str().ok_or_else(|| {
+                            TaskError::Failed(t("The recording output must be an absolute path"))
+                        })?,
+                    );
+                    pipe.set_state(gst::State::Playing).map_err(|_| {
+                        TaskError::Failed(t("Cannot start the GStreamer recording pipeline"))
+                    })?;
+                    token.check()?;
+                    Ok(Arc::new(Mutex::new(Running {
+                        lease,
+                        file: file.clone(),
+                        tracks,
+                        format: output.format,
+                    })))
+                })();
+                if result.is_err() {
+                    let _ = file.discard();
+                }
+                result
             })
             .map_err(|e| e.to_string())?;
         gio::CancellableFuture::new(task.result(), session.scope.token.clone())
@@ -384,7 +406,7 @@ impl Recording {
         let outcome = if let Some((running, cancelled)) = current {
             debug_assert!(!cancelled);
             match self.pool.submit(move |_| {
-                let running = running.lock().unwrap();
+                let running = running.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(error) = pipeline_error(&running.lease) {
                     return Ok(Err(error));
                 }
@@ -483,10 +505,12 @@ impl Recording {
         let task = loop {
             let owned = running.clone();
             let failure = failure.clone();
-            match self
-                .pool
-                .submit(move |_| finish_stream(&mut owned.lock().unwrap(), failure))
-            {
+            match self.pool.submit_heavy(move |_| {
+                finish_stream(
+                    &mut owned.lock().unwrap_or_else(|e| e.into_inner()),
+                    failure,
+                )
+            }) {
                 Ok(task) => break task,
                 Err(TaskError::Busy) => glib::timeout_future(Duration::from_millis(25)).await,
                 Err(e) => {
@@ -515,10 +539,9 @@ impl Recording {
         } else {
             loop {
                 let owned = running.clone();
-                match self
-                    .pool
-                    .submit(move |token| publish(&mut owned.lock().unwrap(), &token))
-                {
+                match self.pool.submit(move |token| {
+                    publish(&mut owned.lock().unwrap_or_else(|e| e.into_inner()), &token)
+                }) {
                     Ok(task) => break task.result().await.map_err(|e| e.to_string()),
                     Err(TaskError::Busy) => glib::timeout_future(Duration::from_millis(25)).await,
                     Err(error) => break Err(error.to_string()),
@@ -544,10 +567,10 @@ impl Recording {
         running: Arc<Mutex<Running>>,
         rect: Bounds,
     ) -> Result<(), String> {
-        let task = self
-            .pool
-            .submit(move |_| {
-                let running = running.lock().unwrap();
+        let task = loop {
+            let owned = running.clone();
+            match self.pool.submit_heavy(move |_| {
+                let running = owned.lock().unwrap_or_else(|e| e.into_inner());
                 let info = export::probe(&running.file.path, &running.tracks)
                     .map_err(|e| recoverable(&running, e))?;
                 std::fs::write(
@@ -561,8 +584,12 @@ impl Recording {
                         .map_err(|e| recoverable(&running, e))?,
                 );
                 Ok((running.file.clone(), info, player))
-            })
-            .map_err(|e| e.to_string())?;
+            }) {
+                Ok(task) => break task,
+                Err(TaskError::Busy) => glib::timeout_future(Duration::from_millis(25)).await,
+                Err(e) => return Err(e.to_string()),
+            }
+        };
         let (file, info, player) = task.result().await.map_err(|e| e.to_string())?;
         let appearance = self
             .appearance
@@ -573,6 +600,7 @@ impl Recording {
         let notify = self.self_weak.clone();
         let replay = playback::Playback::new(
             self.pool.clone(),
+            self.configuration.borrow().clone(),
             file,
             info,
             player,
@@ -601,13 +629,16 @@ impl Recording {
     pub fn on_rerecord(&self, action: impl Fn(Bounds) + 'static) {
         self.rerecord.replace(Some(Rc::new(action)));
     }
-    pub async fn shutdown(&self) -> Result<(), String> {
-        self.shutting_down.set(true);
-        let result = self.stop().await;
+    pub async fn close_playback_preserving(&self) {
         let replay = self.playback.borrow().clone();
         if let Some(replay) = replay {
             replay.close_preserving().await;
         }
+    }
+    pub async fn shutdown(&self) -> Result<(), String> {
+        self.shutting_down.set(true);
+        let result = self.stop().await;
+        self.close_playback_preserving().await;
         self.shutting_down.set(false);
         result.map(|_| ())
     }

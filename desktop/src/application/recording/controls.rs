@@ -192,7 +192,7 @@ impl Recording {
             }
         }
         let result = match self.pool.submit(move |_| {
-            let owned = running.lock().unwrap();
+            let owned = running.lock().unwrap_or_else(|e| e.into_inner());
             let pipe = owned
                 .lease
                 .pipeline
@@ -237,11 +237,11 @@ impl Recording {
         (self.changed)(true, None, None);
         result
     }
-    async fn discard_running(&self, running: Arc<Mutex<Running>>) -> Result<(), String> {
+    pub(super) async fn discard_running(&self, running: Arc<Mutex<Running>>) -> Result<(), String> {
         loop {
             let owned = running.clone();
             match self.pool.submit(move |_| {
-                let mut owned = owned.lock().unwrap();
+                let mut owned = owned.lock().unwrap_or_else(|e| e.into_inner());
                 owned.lease.stop();
                 owned.file.discard().map_err(TaskError::Failed)
             }) {
@@ -304,7 +304,6 @@ impl Recording {
             .await
         }
         .await;
-        self.transitioning.set(false);
         match result {
             Ok(running) => {
                 active.running = running;
@@ -313,6 +312,7 @@ impl Recording {
                 active.timeline = Timeline::default();
                 active.timeline.resume(Duration::ZERO);
                 self.active.replace(Some(active));
+                self.transitioning.set(false);
                 self.update_controls(Phase::Recording);
                 (self.changed)(true, None, None);
                 Ok(())
@@ -321,6 +321,7 @@ impl Recording {
                 active.timer.remove();
                 active.session.close().await;
                 self.controls.borrow_mut().take();
+                self.transitioning.set(false);
                 self.completion.borrow().complete(Err(error.clone()));
                 (self.changed)(false, None, Some(error.clone()));
                 Err(error)

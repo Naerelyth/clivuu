@@ -104,7 +104,7 @@ impl Service {
         let connection = application
             .dbus_connection()
             .ok_or_else(|| t("The desktop service is unavailable"))?;
-        let pool = Rc::new(TaskPool::new(2, 4).map_err(|e| e.to_string())?);
+        let pool = Rc::new(TaskPool::with_heavy(4, 16, 2, 4).map_err(|e| e.to_string())?);
         let display =
             gdk::Display::default().ok_or_else(|| t("The desktop service is unavailable"))?;
         let cursor_theme = crate::platform::surfaces::CursorThemeWatch::new(&display)?;
@@ -135,7 +135,21 @@ impl Service {
             let observer = weak.clone();
             recording.on_rerecord(move |rect| {
                 if let Some(state) = observer.upgrade() {
+                    if state.stopping.get()
+                        || state.busy.get()
+                        || state.recording.busy()
+                        || state.record_pending.borrow().is_some()
+                    {
+                        return;
+                    }
                     glib::MainContext::default().spawn_local(async move {
+                        let Ok(_activity) = state.activity() else {
+                            return;
+                        };
+                        if state.busy.replace(true) {
+                            return;
+                        }
+                        let _busy = Busy(&state.busy);
                         let values = state
                             .configuration
                             .borrow()
@@ -163,9 +177,14 @@ impl Service {
                             if let Some(cancel) = state.record_pending.borrow().as_ref() {
                                 cancel.cancel();
                             }
+                            state.work_cancel().cancel();
+                            if !state.stopping.get() && !state.cancel.is_cancelled() {
+                                state.work_cancel.replace(gio::Cancellable::new());
+                            }
                             let recording = state.recording.clone();
                             glib::MainContext::default().spawn_local(async move {
                                 let _ = recording.stop().await;
+                                recording.close_playback_preserving().await;
                             });
                         }
                     }
@@ -450,6 +469,7 @@ impl State {
                 }
             })));
         self.pins.set_live_config(configuration.clone());
+        self.recording.set_configuration(configuration.clone());
         self.configuration.replace(Some(configuration));
         self.memory.set(memory);
         let store = Arc::new(Mutex::new(store));

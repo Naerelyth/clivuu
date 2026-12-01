@@ -32,7 +32,7 @@ pub fn directory(variable: &str, fallback: &str) -> Result<PathBuf> {
 pub fn path() -> Result<PathBuf> {
     Ok(directory("XDG_CONFIG_HOME", ".config")?.join("config.ini"))
 }
-pub(crate) fn schema_ref() -> &'static Map<String, Value> {
+pub fn schema_ref() -> &'static Map<String, Value> {
     static SCHEMA: OnceLock<Map<String, Value>> = OnceLock::new();
     SCHEMA.get_or_init(|| {
         let mut schema: Map<String, Value> =

@@ -29,4 +29,32 @@ impl Filter {
         );
         true
     }
+    /// CPU equivalent of `push()` for direct export/composition without spawning an `EditorView`.
+    pub fn apply_rgba(
+        self,
+        image: &clivuu_core::image::RgbaImage,
+    ) -> clivuu_core::image::RgbaImage {
+        let mut out = image.clone();
+        if !self.grayscale && !self.invert {
+            return out;
+        }
+        for px in out.as_mut().as_chunks_mut::<4>().0 {
+            let (mut r, mut g, mut b) = (f32::from(px[0]), f32::from(px[1]), f32::from(px[2]));
+            if self.grayscale {
+                let y = (0.2126 * r + 0.7152 * g + 0.0722 * b).clamp(0., 255.);
+                r = y;
+                g = y;
+                b = y;
+            }
+            if self.invert {
+                r = 255. - r;
+                g = 255. - g;
+                b = 255. - b;
+            }
+            px[0] = r.round().clamp(0., 255.) as u8;
+            px[1] = g.round().clamp(0., 255.) as u8;
+            px[2] = b.round().clamp(0., 255.) as u8;
+        }
+        out
+    }
 }
