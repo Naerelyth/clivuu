@@ -151,7 +151,8 @@ impl GroupWindows {
                 self.schedule_reload();
             }
             Mode::Create { move_ids } => {
-                if let Some(manage) = self.manage.borrow().as_ref().cloned()
+                let manage = self.manage.borrow().clone();
+                if let Some(manage) = manage
                     && manage.window.is_visible()
                 {
                     manage.window.present();
@@ -162,16 +163,12 @@ impl GroupWindows {
                 self.schedule_reload();
             }
             Mode::Switcher => {
-                let already_open = self
-                    .switcher
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|s| s.window.is_visible());
-                if already_open {
-                    if let Some(sw) = self.switcher.borrow().as_ref() {
-                        sw.step(1);
-                        sw.window.present();
-                    }
+                let sw = self.switcher.borrow().clone();
+                if let Some(sw) = sw
+                    && sw.window.is_visible()
+                {
+                    sw.step(1);
+                    sw.window.present();
                 } else if let Some(sw) = self.ensure_switcher() {
                     sw.reset_initial_selection(&self.snapshot.borrow());
                     sw.window.present();
@@ -243,13 +240,16 @@ impl GroupWindows {
                     groups,
                 };
                 this.snapshot.replace(snap.clone());
-                if let Some(manage) = this.manage.borrow().as_ref() {
+                let manage = this.manage.borrow().clone();
+                if let Some(manage) = manage {
                     manage.sync(&snap);
                 }
-                if let Some(create) = this.create.borrow().as_ref() {
+                let create = this.create.borrow().clone();
+                if let Some(create) = create {
                     create.form.sync_snapshot(&snap);
                 }
-                if let Some(switcher) = this.switcher.borrow().as_ref() {
+                let switcher = this.switcher.borrow().clone();
+                if let Some(switcher) = switcher {
                     switcher.sync(&snap);
                 }
             }
@@ -400,12 +400,17 @@ struct CreateForm {
     error_label: gtk::Label,
     create_button: gtk::Button,
     existing_groups: RefCell<Vec<String>>,
+    prefilled: Cell<bool>,
     move_ids: Vec<u64>,
 }
 
 impl CreateForm {
-    fn new(owner: &Rc<GroupWindows>, move_ids: Vec<u64>, on_done: impl Fn() + 'static) -> Rc<Self> {
-        let on_done: Rc<dyn Fn()> = Rc::new(on_done);
+    fn new(
+        owner: &Rc<GroupWindows>,
+        move_ids: Vec<u64>,
+        on_done: impl Fn(Option<String>) + 'static,
+    ) -> Rc<Self> {
+        let on_done: Rc<dyn Fn(Option<String>)> = Rc::new(on_done);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
         for edge in ["margin-top", "margin-bottom", "margin-start", "margin-end"] {
             root.set_property(edge, 16);
@@ -448,7 +453,7 @@ impl CreateForm {
         let cancel_btn = gtk::Button::with_label(&t("Cancel"));
         cancel_btn.set_widget_name("create-group-cancel");
         let close = on_done.clone();
-        cancel_btn.connect_clicked(move |_| close());
+        cancel_btn.connect_clicked(move |_| close(None));
         let create_button = gtk::Button::with_label(&t("Create"));
         create_button.set_widget_name("create-group-submit");
         create_button.add_css_class("suggested-action");
@@ -465,6 +470,7 @@ impl CreateForm {
             error_label,
             create_button,
             existing_groups: RefCell::new(vec![]),
+            prefilled: Cell::new(false),
             move_ids,
         });
 
@@ -495,15 +501,23 @@ impl CreateForm {
     fn sync_snapshot(&self, snap: &Snapshot) {
         self.existing_groups
             .replace(snap.groups.iter().map(|g| g.name.clone()).collect());
-        if self.entry.text().is_empty() {
-            let mut n = snap.groups.len() + 1;
-            let mut candidate = tf("Pin group {0}", &[&n.to_string()]);
-            while snap.groups.iter().any(|g| g.name == candidate) {
-                n += 1;
-                candidate = tf("Pin group {0}", &[&n.to_string()]);
+        if !self.prefilled.get() {
+            if snap.groups.is_empty() && self.entry.text().is_empty() {
+                self.error_label.set_visible(false);
+                self.create_button.set_sensitive(false);
+                return;
             }
-            self.entry.set_text(&candidate);
-            self.entry.select_region(0, -1);
+            self.prefilled.set(true);
+            if self.entry.text().is_empty() {
+                let mut n = snap.groups.len() + 1;
+                let mut candidate = tf("Pin group {0}", &[&n.to_string()]);
+                while snap.groups.iter().any(|g| g.name == candidate) {
+                    n += 1;
+                    candidate = tf("Pin group {0}", &[&n.to_string()]);
+                }
+                self.entry.set_text(&candidate);
+                self.entry.select_region(0, -1);
+            }
         }
         self.validate_live();
     }
@@ -531,7 +545,7 @@ impl CreateForm {
         true
     }
 
-    fn submit(self: &Rc<Self>, owner: Rc<GroupWindows>, on_done: Rc<dyn Fn()>) {
+    fn submit(self: &Rc<Self>, owner: Rc<GroupWindows>, on_done: Rc<dyn Fn(Option<String>)>) {
         if !self.validate_live() {
             return;
         }
@@ -555,9 +569,10 @@ impl CreateForm {
                 req["moveIds"] = json!(move_ids);
             }
             match desktop_execute(&owner.connection, req).await {
-                Ok(_) => {
+                Ok(reply) => {
+                    let created = reply["group"].as_str().unwrap_or(&name).to_owned();
+                    on_done(Some(created));
                     owner.schedule_reload();
-                    on_done();
                 }
                 Err(e) => {
                     form.error_label.set_label(&e);
@@ -586,7 +601,7 @@ impl CreateWindow {
         window.add_css_class("clivuu-preferences");
         crate::platform::integration::identity::configure(&window);
         let close_win = window.downgrade();
-        let form = CreateForm::new(owner, move_ids, move || {
+        let form = CreateForm::new(owner, move_ids, move |_| {
             if let Some(w) = close_win.upgrade() {
                 w.close();
             }
@@ -644,6 +659,7 @@ struct ManageView {
     selected_group: RefCell<String>,
     updating: Cell<bool>,
     snapshot: RefCell<Snapshot>,
+    create_sheet: RefCell<Option<(adw::Dialog, Rc<CreateForm>)>>,
 }
 
 impl ManageView {
@@ -886,6 +902,7 @@ impl ManageView {
             selected_group: RefCell::new(DEFAULT_GROUP.into()),
             updating: Cell::new(false),
             snapshot: RefCell::new(Snapshot::default()),
+            create_sheet: RefCell::new(None),
         });
         view.wire(owner);
         view
@@ -1047,14 +1064,23 @@ impl ManageView {
         }
     }
 
-    fn open_create_sheet(&self, owner: &Rc<GroupWindows>, move_ids: Vec<u64>) {
+    fn open_create_sheet(self: &Rc<Self>, owner: &Rc<GroupWindows>, move_ids: Vec<u64>) {
+        let old = self.create_sheet.borrow_mut().take();
+        if let Some((old_dialog, _)) = old {
+            old_dialog.force_close();
+        }
         let dialog = adw::Dialog::builder()
             .title(t("Create Pin Group"))
             .content_width(420)
             .build();
         dialog.set_widget_name("create-group-dialog");
         let close_dlg = dialog.downgrade();
-        let form = CreateForm::new(owner, move_ids, move || {
+        let select_view = Rc::downgrade(self);
+        let form = CreateForm::new(owner, move_ids, move |created| {
+            if let (Some(name), Some(view)) = (created, select_view.upgrade()) {
+                view.selected_group.replace(name);
+                view.apply_btn.set_sensitive(false);
+            }
             if let Some(d) = close_dlg.upgrade() {
                 d.close();
             }
@@ -1076,12 +1102,26 @@ impl ManageView {
         view.set_content(Some(&form.root));
         dialog.set_child(Some(&view));
         dialog.set_focus(Some(&form.entry));
+        let weak_view = Rc::downgrade(self);
+        dialog.connect_closed(move |dlg| {
+            if let Some(view) = weak_view.upgrade() {
+                let mut slot = view.create_sheet.borrow_mut();
+                if slot.as_ref().is_some_and(|(current, _)| current == dlg) {
+                    slot.take();
+                }
+            }
+        });
+        self.create_sheet.replace(Some((dialog.clone(), form)));
         dialog.present(Some(&self.window));
     }
 
     fn sync(&self, snap: &Snapshot) {
         self.updating.set(true);
         self.snapshot.replace(snap.clone());
+        let sheet_form = self.create_sheet.borrow().as_ref().map(|(_, f)| f.clone());
+        if let Some(form) = sheet_form {
+            form.sync_snapshot(snap);
+        }
         let current_sel = self.selected_group.borrow().clone();
         let same_group = snap.groups.iter().any(|g| g.name == current_sel);
         let valid_sel = if same_group {

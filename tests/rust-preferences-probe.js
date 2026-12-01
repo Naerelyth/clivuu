@@ -79,7 +79,7 @@ export async function probe(observer){
    check(`${backend} text fields keep the text cursor after resize`,input().cursor==='text');
    GLib.file_set_contents(`${directory}/${prefix}-observed`,'observed');await probe;
    const state=JSON.parse(new TextDecoder().decode(GLib.file_get_contents(`${directory}/${prefix}.json`)[1]));
-   for(const field of ['settings_font_scope_and_fallback','shared_rgba_color_dialog','startup_os_state','native_language_names','live_language','inline_accent_reset','section_scoped_reset','reset_confirmation','save_sections_reset','filename_tip_naming_rules','save_sections_live_language','selectable_naming_rules','concise_reset_confirmation','reset_removes_override','fresh_general_window','naming_help_initially_unselected'])check(`${backend} ${field}`,state[field]);
+   for(const field of ['settings_font_scope_and_fallback','shared_rgba_color_dialog','startup_os_state','native_language_names','live_language','inline_accent_reset','section_scoped_reset','reset_confirmation','save_sections_reset','filename_tip_naming_rules','save_sections_live_language','selectable_naming_rules','concise_reset_confirmation','reset_removes_override','fresh_general_window','naming_help_initially_unselected','group_manager_create_sheet'])check(`${backend} ${field}`,state[field]);
   }
   GLib.unlink(`${applications}/io.github.naerelyth.clivuu.desktop`);
   launcher('clivuu.desktop',false);await wait(()=>Shell.AppSystem.get_default().lookup_app('clivuu.desktop'),'renamed launcher');

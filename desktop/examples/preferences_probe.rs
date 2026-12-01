@@ -4,7 +4,10 @@ mod color_panel;
 use adw::prelude::*;
 use clivuu_desktop::{
     infrastructure::{configuration::Configuration, tasks::TaskPool},
-    ui::preferences::Preferences,
+    ui::{
+        group_manager::{GroupWindows, Mode},
+        preferences::Preferences,
+    },
 };
 use gtk::{gio, glib};
 use serde_json::json;
@@ -48,6 +51,210 @@ fn snapshot(window: &impl IsA<gtk::Widget>, path: PathBuf) {
         .save_to_png(path)
         .unwrap();
 }
+async fn verify_group_manager_create_sheet(app: &gtk::Application, config: &Rc<Configuration>) {
+    use clivuu_core::{pins::Board, protocol};
+    let conn = app.dbus_connection().expect("session dbus connection");
+    let board = Rc::new(RefCell::new(Board::default()));
+    let requests: Rc<RefCell<Vec<serde_json::Value>>> = Rc::new(RefCell::new(Vec::new()));
+    let xml = format!(
+        "<node><interface name='{}'><method name='Execute'><arg type='s' direction='in'/><arg type='s' direction='out'/></method></interface></node>",
+        protocol::INTERFACE
+    );
+    let info = gio::DBusNodeInfo::for_xml(&xml)
+        .unwrap()
+        .lookup_interface(protocol::INTERFACE)
+        .unwrap();
+    let owner_id = gio::bus_own_name_on_connection(
+        &conn,
+        protocol::DESKTOP_DESTINATION,
+        gio::BusNameOwnerFlags::NONE,
+        |_, _| {},
+        |_, _| {},
+    );
+    let b = board.clone();
+    let reqs = requests.clone();
+    let reg_id = conn
+        .register_object(protocol::OBJECT_PATH, &info)
+        .method_call(move |_, _, _, _, _, params, invocation| {
+            let raw = params.get::<(String,)>().unwrap().0;
+            let req: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let reply = match req["command"].as_str().unwrap_or("") {
+                "groups" => {
+                    let board = b.borrow();
+                    Ok(json!({
+                        "current": board.group,
+                        "hasEmptyGroups": board.has_empty_groups(),
+                        "details": board.group_summaries(),
+                    }))
+                }
+                "create-group" => {
+                    reqs.borrow_mut().push(req.clone());
+                    let name = req["argument"].as_str().unwrap_or("");
+                    let color = req["color"].as_str();
+                    let activate = req["activate"].as_bool().unwrap_or(true);
+                    let strict = req["strict"].as_bool().unwrap_or(false);
+                    let res = b
+                        .borrow_mut()
+                        .create_group_with(name, color, activate, strict);
+                    res.map(|created| json!({"group": created, "current": b.borrow().group}))
+                }
+                other => Err(format!("unexpected command: {other}")),
+            };
+            match reply {
+                Ok(v) => invocation.return_value(Some(&(v.to_string(),).to_variant())),
+                Err(e) => {
+                    invocation.return_dbus_error(&format!("{}.Error", protocol::INTERFACE), &e)
+                }
+            }
+        })
+        .build()
+        .unwrap();
+    conn.flush_future().await.unwrap();
+
+    let windows = GroupWindows::new(app, conn.clone(), config.clone());
+    windows.present(Mode::Manage);
+    settle().await;
+    let manage_win = app
+        .windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<adw::ApplicationWindow>().ok())
+        .expect("manage window open");
+
+    // 1. Click '+' inside Manage Pin Groups -> color chip, live validation, and Create must work.
+    named(&manage_win, "new-group-btn")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    settle().await;
+    let dialog = manage_win
+        .visible_dialog()
+        .expect("create sheet opened from '+' button");
+    assert_eq!(dialog.widget_name(), "create-group-dialog");
+    let sheet = dialog.child().expect("dialog child");
+    let chip_none = named(&sheet, "chip-none")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    let chip_red = named(&sheet, "chip-e01b24")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert!(chip_none.has_css_class("clivuu-color-chip-active"));
+    chip_red.emit_clicked();
+    assert!(chip_red.has_css_class("clivuu-color-chip-active"));
+    assert!(!chip_none.has_css_class("clivuu-color-chip-active"));
+
+    let entry = named(&sheet, "create-group-name")
+        .downcast::<adw::EntryRow>()
+        .unwrap();
+    let submit = named(&sheet, "create-group-submit")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert_eq!(entry.text(), "Pin group 2");
+    entry.set_text("default");
+    assert!(
+        !submit.is_sensitive(),
+        "duplicate default name disables Create"
+    );
+    entry.set_text("SheetRed");
+    assert!(submit.is_sensitive(), "valid custom name enables Create");
+    submit.emit_clicked();
+    settle().await;
+    assert!(
+        manage_win.visible_dialog().is_none(),
+        "sheet closes after Create"
+    );
+    let first = requests
+        .borrow()
+        .first()
+        .cloned()
+        .expect("create-group sent");
+    assert_eq!(first["argument"], "SheetRed");
+    assert_eq!(first["color"], "#e01b24");
+    assert_eq!(first["activate"], true);
+    assert!(
+        find(manage_win.upcast_ref(), "row-SheetRed").is_some(),
+        "sidebar shows created group"
+    );
+
+    // 2. While Manage Pin Groups remains open, tray Mode::Create attaches an interactive sheet
+    //    (and invoking it twice replaces the previous sheet without losing callbacks).
+    windows.present(Mode::Create { move_ids: vec![1] });
+    settle().await;
+    windows.present(Mode::Create { move_ids: vec![42] });
+    settle().await;
+    let dialog = manage_win
+        .visible_dialog()
+        .expect("tray create sheet attached on top of open manager");
+    let sheet = dialog.child().expect("dialog child");
+    let chip_green = named(&sheet, "chip-2ec27e")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    chip_green.emit_clicked();
+    assert!(chip_green.has_css_class("clivuu-color-chip-active"));
+    let entry = named(&sheet, "create-group-name")
+        .downcast::<adw::EntryRow>()
+        .unwrap();
+    entry.set_text("TrayAttached");
+    named(&sheet, "create-group-submit")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    settle().await;
+    assert!(manage_win.visible_dialog().is_none());
+    let second = requests
+        .borrow()
+        .get(1)
+        .cloned()
+        .expect("second create-group sent");
+    assert_eq!(second["argument"], "TrayAttached");
+    assert_eq!(second["color"], "#2ec27e");
+    assert_eq!(second["moveIds"], json!([42]));
+
+    // 3. With Manage closed, standalone CreateWindow waits for real snapshot and submits color.
+    windows.close_all();
+    settle().await;
+    let fresh_windows = GroupWindows::new(app, conn.clone(), config.clone());
+    fresh_windows.present(Mode::Create { move_ids: vec![] });
+    settle().await;
+    let create_win = app
+        .windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<adw::ApplicationWindow>().ok())
+        .expect("standalone create window open");
+    let entry = named(&create_win, "create-group-name")
+        .downcast::<adw::EntryRow>()
+        .unwrap();
+    assert_eq!(entry.text(), "Pin group 4");
+    named(&create_win, "chip-3584e4")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    named(&create_win, "create-group-submit")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    settle().await;
+    let third = requests
+        .borrow()
+        .get(2)
+        .cloned()
+        .expect("third create-group sent");
+    assert_eq!(third["argument"], "Pin group 4");
+    assert_eq!(third["color"], "#3584e4");
+
+    windows.close_all();
+    fresh_windows.close_all();
+    settle().await;
+    assert!(app.windows().is_empty());
+    let weak_a = Rc::downgrade(&windows);
+    let weak_b = Rc::downgrade(&fresh_windows);
+    drop(windows);
+    drop(fresh_windows);
+    assert!(weak_a.upgrade().is_none() && weak_b.upgrade().is_none());
+    let _ = conn.unregister_object(reg_id);
+    gio::bus_unown_name(owner_id);
+    conn.flush_future().await.unwrap();
+}
+
 fn main() {
     adw::init().unwrap();
     glib::MainContext::default().block_on(async {
@@ -557,12 +764,13 @@ fn main() {
         }
         fresh.window.close();
         drop(fresh);
+        verify_group_manager_create_sheet(&app, &config).await;
         config.reset(&["language".into(), "theme".into(), "video-directory".into()]);
         config.flush().await.unwrap();
         assert!(errors.borrow().is_empty(), "{:?}", errors.borrow());
         std::fs::write(directory.join(format!("{prefix}.json")), json!({
             "ocr_page_and_scoped_reset":true,"localized_about_and_package_metadata":true,"startup_os_state":true,"settings_font_scope_and_fallback":true,"shared_rgba_color_dialog":true,"native_language_names":true, "live_language":true, "inline_accent_reset":true,
-            "section_scoped_reset":true, "reset_confirmation":true, "save_sections_reset":true, "filename_tip_naming_rules":true, "save_sections_live_language":true, "selectable_naming_rules":true, "concise_reset_confirmation":true, "reset_removes_override":true, "fresh_general_window":true,"naming_help_initially_unselected":initial_naming_selection==0,
+            "section_scoped_reset":true, "reset_confirmation":true, "save_sections_reset":true, "filename_tip_naming_rules":true, "save_sections_live_language":true, "selectable_naming_rules":true, "concise_reset_confirmation":true, "reset_removes_override":true, "fresh_general_window":true,"naming_help_initially_unselected":initial_naming_selection==0,"group_manager_create_sheet":true,
             "errors":errors.borrow().clone()
         }).to_string()).unwrap();
     });

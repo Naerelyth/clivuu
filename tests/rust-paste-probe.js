@@ -142,6 +142,19 @@ export async function probe(observer){
   await execute({command:'show-group-manager'});
   let mgrWin;await wait(()=>mgrWin=global.get_window_actors().map(a=>a.meta_window).find(w=>w.get_title()==='Manage Pin Groups'));
   check('Pin Group Manager runs as an independent native Wayland window',mgrWin.get_client_type()===Meta.WindowClientType.WAYLAND);
+  // While Manage Pin Groups is open, clicking tray "Create new group..." attaches
+  // an interactive Create sheet on top of Manage rather than a dead sheet.
+  const createTray=updatedTrayItems.find(([,p])=>p.label?.deep_unpack()==='Create new group...');
+  const groupsBeforeTrayCreate=(await status()).groups.length;
+  await call('/MenuBar','com.canonical.dbusmenu','Event',new GLib.Variant('(isvu)',[createTray[0],'clicked',new GLib.Variant('i',0),0]));
+  await wait(()=>{if(!mgrWin.has_focus())mgrWin.activate(global.get_current_time());return mgrWin.has_focus();});
+  await pause(300);await key(Clutter.KEY_Return);
+  await wait(async()=>(await status()).groups.length===groupsBeforeTrayCreate+1);
+  const createdViaSheet=(await status()).group;
+  check('tray Create new group attached over open Group Manager submits cleanly',createdViaSheet!=='Review'&&createdViaSheet!=='default');
+  await execute({command:'switch-group',argument:'Review'});
+  await execute({command:'delete-group',argument:createdViaSheet,confirmed:true});
+  await wait(async()=>(await status()).group==='Review'&&!(await status()).groups.includes(createdViaSheet));
   mgrWin.delete(global.get_current_time());await wait(()=>!global.get_window_actors().some(a=>a.meta_window===mgrWin));
   await execute({command:'switch-groups'});
   let swWin;await wait(()=>{const a=global.get_window_actors().find(a=>a.mapped&&a.meta_window.get_title()==='Switch Pin Group');swWin=a?.meta_window;return !!swWin;});
