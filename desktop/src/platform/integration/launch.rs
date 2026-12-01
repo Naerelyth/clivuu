@@ -100,12 +100,7 @@ impl Launch {
                 command.env_remove(name);
             }
         }
-        if let Ok(preload) = std::env::var("LD_PRELOAD") {
-            command.env(
-                "LD_PRELOAD",
-                crate::platform::display::without_layer_shell(&preload),
-            );
-        }
+        crate::infrastructure::process::strip_layer_shell_from_command(&mut command);
         command
     }
     /// Called only after GTK shutdown and dropping the old GApplication/bus owner.

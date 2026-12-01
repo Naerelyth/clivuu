@@ -156,7 +156,7 @@ impl State {
             if destination == Destination::Printer {
                 return Ok(json!({"printed":true}));
             }
-            display.clipboard().set_text(&text);
+            crate::platform::integration::clipboard::set_text(&display, &text);
             return Ok(json!({"text":text}));
         }
         if destination == Destination::Quick {
@@ -300,7 +300,7 @@ impl State {
                 .await
                 .map_err(|_| t("Operation cancelled"))?
                 .map_err(|e| e.to_string())?;
-            display.clipboard().set_text(&text);
+            crate::platform::integration::clipboard::set_text(&display, &text);
             return Ok(json!({"text":text,"rect":rect}));
         }
         if matches!(destination, Destination::Discard | Destination::NoAutoSave) {
@@ -351,10 +351,9 @@ impl State {
                     .get(id)
                     .and_then(|p| p.plain_text.clone());
                 if let Some(text) = text {
-                    gdk::Display::default()
-                        .ok_or_else(|| t("The desktop service is unavailable"))?
-                        .clipboard()
-                        .set_text(&text);
+                    let display = gdk::Display::default()
+                        .ok_or_else(|| t("The desktop service is unavailable"))?;
+                    crate::platform::integration::clipboard::set_text(&display, &text);
                 }
                 return Ok(());
             }

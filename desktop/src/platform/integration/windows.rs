@@ -1,14 +1,20 @@
 //! Compositor-supplied regions only. Never infer niri pixel origins from column
 //! indexes, or tie the choice of capture API to the type of the pin surface.
+mod hyprland;
+mod niri;
+
 use crate::infrastructure::process;
 use clivuu_core::{annotation::Bounds, capture::Output};
-use gtk::{gdk, gio, prelude::*};
+use gtk::{gdk, gio};
 use serde_json::Value;
+use std::{future::Future, pin::pin, task::Poll};
+
 #[derive(Clone, Copy)]
 pub struct Window {
     pub rect: Bounds,
     pub focused: bool,
 }
+
 fn rect(value: &Value) -> Option<Bounds> {
     let r = Bounds {
         x: value["x"].as_f64()?,
@@ -22,9 +28,36 @@ fn rect(value: &Value) -> Option<Bounds> {
         .then_some(r)
         .filter(|r| r.width > 0. && r.height > 0.)
 }
+
 async fn json(argv: &[&str], cancel: &gio::Cancellable) -> Result<Value, String> {
     serde_json::from_str(&process::output(argv, cancel).await?).map_err(|e| e.to_string())
 }
+
+async fn join2<A, B>(a: impl Future<Output = A>, b: impl Future<Output = B>) -> (A, B) {
+    let mut a = pin!(a);
+    let mut b = pin!(b);
+    let mut out_a = None;
+    let mut out_b = None;
+    std::future::poll_fn(|cx| {
+        if out_a.is_none()
+            && let Poll::Ready(v) = a.as_mut().poll(cx)
+        {
+            out_a = Some(v);
+        }
+        if out_b.is_none()
+            && let Poll::Ready(v) = b.as_mut().poll(cx)
+        {
+            out_b = Some(v);
+        }
+        if out_a.is_some() && out_b.is_some() {
+            Poll::Ready((out_a.take().unwrap(), out_b.take().unwrap()))
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
 pub async fn query(
     display: &gdk::Display,
     outputs: &[Output],
@@ -32,44 +65,14 @@ pub async fn query(
 ) -> Result<Vec<Window>, String> {
     let profile = crate::platform::env::profile();
     if profile.has_hyprland_ipc {
-        let clients = json(&["hyprctl", "-j", "clients"], cancel).await?;
-        let monitors = json(&["hyprctl", "-j", "monitors"], cancel).await?;
-        let visible: Vec<_> = monitors
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|m| {
-                [
-                    m["activeWorkspace"]["id"].clone(),
-                    m["specialWorkspace"]["id"].clone(),
-                ]
-            })
-            .filter(|v| v.as_i64().is_some_and(|n| n != 0))
-            .collect();
-        return Ok(clients.as_array().into_iter().flatten().filter(|w|w["mapped"].as_bool()!=Some(false)&&w["hidden"].as_bool()!=Some(true)&&visible.contains(&w["workspace"]["id"])).filter_map(|w|rect(&serde_json::json!({"x":w["at"][0],"y":w["at"][1],"width":w["size"][0],"height":w["size"][1]})).map(|rect|Window{rect,focused:w["focusHistoryID"].as_i64()==Some(0)})).collect());
+        return hyprland::query(cancel).await;
     }
     if profile.has_niri_ipc {
-        let windows = json(&["niri", "msg", "--json", "windows"], cancel).await?;
-        let workspaces = json(&["niri", "msg", "--json", "workspaces"], cancel).await?;
-        let monitors = display.monitors();
-        let connectors: Vec<_> = (0..monitors.n_items())
-            .filter_map(|i| {
-                monitors
-                    .item(i)
-                    .and_downcast::<gdk::Monitor>()
-                    .and_then(|m| Some((m.connector()?.to_string(), outputs.get(i as usize)?.rect)))
-            })
-            .collect();
-        return Ok(windows.as_array().into_iter().flatten().filter_map(|w|{
-   let ws=workspaces.as_array()?.iter().find(|ws|ws["is_active"].as_bool()==Some(true)&&ws["id"]==w["workspace_id"])?;
-   let output=connectors.iter().find(|(name,_)|Some(name.as_str())==ws["output"].as_str())?.1;let layout=&w["layout"];
-   let x=layout["tile_pos_in_workspace_view"][0].as_f64()?;let y=layout["tile_pos_in_workspace_view"][1].as_f64()?;
-   let rect=rect(&serde_json::json!({"x":(output.x+x+layout["window_offset_in_tile"][0].as_f64().unwrap_or(0.)).round(),"y":(output.y+y+layout["window_offset_in_tile"][1].as_f64().unwrap_or(0.)).round(),"width":layout["window_size"][0],"height":layout["window_size"][1]}))?;
-   Some(Window{rect,focused:w["is_focused"].as_bool()==Some(true)})
-  }).collect());
+        return niri::query(display, outputs, cancel).await;
     }
     Ok(vec![])
 }
+
 /// Availability describes installed native compositor providers, not Shell code.
 pub fn available() -> bool {
     crate::platform::env::capabilities().supports_window_detection

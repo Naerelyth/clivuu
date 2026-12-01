@@ -40,8 +40,11 @@ impl Devices {
             .into_iter()
             .filter_map(|device| {
                 let properties = device.properties()?;
+                let name = device
+                    .find_property("internal-name")
+                    .and_then(|_| device.property_value("internal-name").get::<String>().ok())?;
                 Some(Device {
-                    name: device.property::<String>("internal-name"),
+                    name,
                     class: device.device_class().to_string(),
                     kind: properties.get::<String>("device.class").unwrap_or_default(),
                     default: properties.get::<bool>("is-default").unwrap_or(false),

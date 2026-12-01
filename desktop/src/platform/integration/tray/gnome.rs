@@ -16,32 +16,17 @@
 //! Native Wayland compositors (`KDE`, `niri`, `Hyprland`, `sway`) and non-GNOME
 //! X11 panels do not instantiate this adapter and keep immediate `Activate`
 //! dispatch with a static `/MenuBar` object path.
-use super::{ITEM, MENU, MENU_PATH};
+use super::{ActivateAction, CaptureGuard, ITEM, MENU, MENU_PATH, MenuOpenOutcome, TrayHostPolicy};
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
+    time::Duration,
 };
 
 pub(super) const EMPTY_MENU_PATH: &str = "/MenuBarEmpty";
-
-pub struct CaptureMenuLock {
-    host: Rc<GnomeHost>,
-    refresh: Rc<dyn Fn()>,
-}
-
-impl Drop for CaptureMenuLock {
-    fn drop(&mut self) {
-        let prev = self.host.is_menu_suppressed();
-        self.host
-            .capture_locks
-            .set(self.host.capture_locks.get().saturating_sub(1));
-        if self.host.sync_menu_suppression(prev) {
-            (self.refresh)();
-        }
-    }
-}
+const MENU_DISMISS_SETTLE: Duration = Duration::from_millis(200);
 
 pub(super) struct GnomeHost {
     connection: gio::DBusConnection,
@@ -106,15 +91,15 @@ impl GnomeHost {
         Ok(this)
     }
 
-    pub fn has_active_capture(&self) -> bool {
+    fn has_active_capture(&self) -> bool {
         self.capture_locks.get() > 0
     }
 
-    pub fn is_menu_suppressed(&self) -> bool {
+    fn is_menu_suppressed(&self) -> bool {
         self.activate_suppressed.get() || self.capture_locks.get() > 0
     }
 
-    pub fn status(&self) -> &'static str {
+    fn status(&self) -> &'static str {
         if self.passive_pulse.get() {
             "Passive"
         } else {
@@ -122,74 +107,12 @@ impl GnomeHost {
         }
     }
 
-    pub fn menu_path(&self) -> &'static str {
+    fn menu_path(&self) -> &'static str {
         if self.is_menu_suppressed() {
             EMPTY_MENU_PATH
         } else {
             MENU_PATH
         }
-    }
-
-    pub fn reset(&self) {
-        self.activate_suppressed.set(false);
-        self.passive_pulse.set(false);
-        if let Some(id) = self.passive_timer.borrow_mut().take() {
-            id.remove();
-        }
-    }
-
-    pub fn on_activate(&self, menu_open: bool) -> bool {
-        if menu_open || self.capture_locks.get() > 0 {
-            return false;
-        }
-        let prev = self.is_menu_suppressed();
-        self.activate_suppressed.set(true);
-        self.sync_menu_suppression(prev)
-    }
-
-    pub fn on_capture_dispatched(&self) -> bool {
-        let prev = self.is_menu_suppressed();
-        self.activate_suppressed.set(false);
-        self.sync_menu_suppression(prev)
-    }
-
-    /// Returns `(ignore_open, needs_refresh)`.
-    pub fn on_menu_opened(self: &Rc<Self>, menu_open: &Cell<bool>) -> (bool, bool) {
-        if self.capture_locks.get() > 0 {
-            menu_open.set(false);
-            self.pulse_passive();
-            return (true, false);
-        }
-        let prev = self.is_menu_suppressed();
-        self.activate_suppressed.set(false);
-        (false, self.sync_menu_suppression(prev))
-    }
-
-    pub fn lock_capture(
-        self: &Rc<Self>,
-        menu_open: &Cell<bool>,
-        refresh: Rc<dyn Fn()>,
-    ) -> (CaptureMenuLock, bool) {
-        let prev = self.is_menu_suppressed();
-        self.capture_locks
-            .set(self.capture_locks.get().saturating_add(1));
-        self.activate_suppressed.set(false);
-        if self.sync_menu_suppression(prev) {
-            refresh();
-        }
-        let dismissed = if menu_open.replace(false) {
-            self.pulse_passive();
-            true
-        } else {
-            false
-        };
-        (
-            CaptureMenuLock {
-                host: self.clone(),
-                refresh,
-            },
-            dismissed,
-        )
     }
 
     fn sync_menu_suppression(&self, prev: bool) -> bool {
@@ -240,7 +163,7 @@ impl GnomeHost {
         let weak = Rc::downgrade(self);
         self.passive_timer
             .replace(Some(glib::timeout_add_local_once(
-                std::time::Duration::from_millis(60),
+                Duration::from_millis(60),
                 move || {
                     if let Some(this) = weak.upgrade() {
                         this.passive_timer.borrow_mut().take();
@@ -252,11 +175,11 @@ impl GnomeHost {
             )));
     }
 
-    pub fn empty_root_properties() -> HashMap<String, glib::Variant> {
+    fn empty_root_properties() -> HashMap<String, glib::Variant> {
         HashMap::from([("children-display".to_string(), "submenu".to_variant())])
     }
 
-    pub fn empty_root_layout() -> glib::Variant {
+    fn empty_root_layout() -> glib::Variant {
         (
             0i32,
             Self::empty_root_properties(),
@@ -306,5 +229,102 @@ impl GnomeHost {
             }
             _ => return None,
         })
+    }
+}
+
+impl TrayHostPolicy for GnomeHost {
+    fn status(&self) -> &'static str {
+        self.status()
+    }
+
+    fn menu_path(&self) -> &'static str {
+        self.menu_path()
+    }
+
+    fn reset(&self) {
+        self.activate_suppressed.set(false);
+        self.passive_pulse.set(false);
+        if let Some(id) = self.passive_timer.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    fn is_capture_locked(&self) -> bool {
+        self.has_active_capture()
+    }
+
+    fn is_menu_suppressed(&self) -> bool {
+        self.is_menu_suppressed()
+    }
+
+    fn suppressed_root_layout(&self) -> Option<glib::Variant> {
+        self.is_menu_suppressed().then(Self::empty_root_layout)
+    }
+
+    fn on_activate(&self, menu_open: bool) -> ActivateAction {
+        if self.has_active_capture() {
+            return ActivateAction::Ignore;
+        }
+        let refresh = if menu_open {
+            false
+        } else {
+            let prev = self.is_menu_suppressed();
+            self.activate_suppressed.set(true);
+            self.sync_menu_suppression(prev)
+        };
+        ActivateAction::QueueCapture { refresh }
+    }
+
+    fn on_capture_dispatched(&self) -> bool {
+        let prev = self.is_menu_suppressed();
+        self.activate_suppressed.set(false);
+        self.sync_menu_suppression(prev)
+    }
+
+    fn on_menu_opened(self: Rc<Self>, menu_open: &Cell<bool>) -> MenuOpenOutcome {
+        if self.capture_locks.get() > 0 {
+            menu_open.set(false);
+            self.pulse_passive();
+            return MenuOpenOutcome {
+                ignore: true,
+                refresh: false,
+            };
+        }
+        let prev = self.is_menu_suppressed();
+        self.activate_suppressed.set(false);
+        MenuOpenOutcome {
+            ignore: false,
+            refresh: self.sync_menu_suppression(prev),
+        }
+    }
+
+    fn lock_capture(
+        self: Rc<Self>,
+        menu_open: &Cell<bool>,
+        refresh: Rc<dyn Fn()>,
+    ) -> (CaptureGuard, Option<Duration>) {
+        let prev = self.is_menu_suppressed();
+        self.capture_locks
+            .set(self.capture_locks.get().saturating_add(1));
+        self.activate_suppressed.set(false);
+        if self.sync_menu_suppression(prev) {
+            refresh();
+        }
+        let settle = if menu_open.replace(false) {
+            self.pulse_passive();
+            Some(MENU_DISMISS_SETTLE)
+        } else {
+            None
+        };
+        let host = self;
+        let guard = CaptureGuard::new(move || {
+            let prev = host.is_menu_suppressed();
+            host.capture_locks
+                .set(host.capture_locks.get().saturating_sub(1));
+            if host.sync_menu_suppression(prev) {
+                refresh();
+            }
+        });
+        (guard, settle)
     }
 }

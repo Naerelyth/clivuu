@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{Read, Seek, SeekFrom},
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Stdio},
     sync::{
         OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -16,7 +16,7 @@ pub(super) fn encoders() -> Result<&'static str, String> {
     static ENCODERS: OnceLock<Result<String, String>> = OnceLock::new();
     ENCODERS
         .get_or_init(|| {
-            let out = Command::new("ffmpeg")
+            let out = crate::infrastructure::process::host_command("ffmpeg")
                 .args(["-hide_banner", "-encoders"])
                 .stdin(Stdio::null())
                 .output()
@@ -75,7 +75,7 @@ impl Drop for Process {
 }
 /// Metadata is bounded and queried on the worker after acquisition has closed.
 pub(super) fn probe(path: &Path, roles: &[AudioRole]) -> Result<MaterialInfo, String> {
-    let out = Command::new("ffprobe")
+    let out = crate::infrastructure::process::host_command("ffprobe")
         .args([
             "-v",
             "error",
@@ -143,7 +143,7 @@ fn run(
     let report = target.with_file_name("encode.progress");
     let stderr = fs::File::create(&log).map_err(|e| e.to_string())?;
     let mut child = Process(
-        Command::new("ffmpeg")
+        crate::infrastructure::process::host_command("ffmpeg")
             .args([
                 "-nostdin",
                 "-hide_banner",
@@ -451,6 +451,7 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     fn command(args: &[&str]) -> Vec<u8> {
         let out = Command::new("ffmpeg")
             .args([

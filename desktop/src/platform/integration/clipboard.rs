@@ -3,8 +3,11 @@
 use crate::infrastructure::tasks::TaskPool;
 use clivuu_core::i18n::t;
 use gtk::{gdk, gio, glib, prelude::*};
-use std::{os::fd::OwnedFd, rc::Rc};
-use wl_clipboard_rs::paste::{self, ClipboardType, MimeType, Seat};
+use std::{os::fd::OwnedFd, path::Path, rc::Rc};
+use wl_clipboard_rs::{
+    copy::{self, MimeSource, Options as CopyOptions, Source as CopySource},
+    paste::{self, ClipboardType, MimeType, Seat},
+};
 pub const ORIGIN: &str = "application/x-clivuu-pin";
 #[derive(Clone)]
 enum Access {
@@ -203,7 +206,29 @@ impl Offer {
     }
 }
 
+fn try_wayland_copy(sources: Vec<MimeSource>, omit_extra_text: bool) -> bool {
+    let mut options = CopyOptions::new();
+    options.clipboard(copy::ClipboardType::Regular);
+    options.omit_additional_text_mime_types(omit_extra_text);
+    options.copy_multi(sources).is_ok()
+}
+
 pub fn set_image(display: &gdk::Display, png: Vec<u8>, origin: Option<&str>) -> Result<(), String> {
+    if crate::platform::env::is_gdk_wayland(display) {
+        let mut sources = vec![MimeSource {
+            source: CopySource::Bytes(png.clone().into_boxed_slice()),
+            mime_type: copy::MimeType::Specific("image/png".into()),
+        }];
+        if let Some(origin) = origin {
+            sources.push(MimeSource {
+                source: CopySource::Bytes(origin.as_bytes().to_vec().into_boxed_slice()),
+                mime_type: copy::MimeType::Specific(ORIGIN.into()),
+            });
+        }
+        if try_wayland_copy(sources, true) {
+            return Ok(());
+        }
+    }
     let image = gdk::ContentProvider::for_bytes("image/png", &glib::Bytes::from_owned(png));
     let provider = if let Some(origin) = origin {
         gdk::ContentProvider::new_union(&[
@@ -219,5 +244,50 @@ pub fn set_image(display: &gdk::Display, png: Vec<u8>, origin: Option<&str>) -> 
     display
         .clipboard()
         .set_content(Some(&provider))
+        .map_err(|e| e.to_string())
+}
+
+pub fn set_text(display: &gdk::Display, text: &str) {
+    if crate::platform::env::is_gdk_wayland(display) {
+        let sources = vec![MimeSource {
+            source: CopySource::Bytes(text.as_bytes().to_vec().into_boxed_slice()),
+            mime_type: copy::MimeType::Text,
+        }];
+        if try_wayland_copy(sources, false) {
+            return;
+        }
+    }
+    display.clipboard().set_text(text);
+}
+
+pub fn set_file_uri(display: &gdk::Display, path: &Path) -> Result<(), String> {
+    let uri = gio::File::for_path(path).uri();
+    let uri_list = format!("{uri}\r\n").into_bytes();
+    let gnome_copied = format!("copy\n{uri}").into_bytes();
+    if crate::platform::env::is_gdk_wayland(display) {
+        let sources = vec![
+            MimeSource {
+                source: CopySource::Bytes(uri_list.clone().into_boxed_slice()),
+                mime_type: copy::MimeType::Specific("text/uri-list".into()),
+            },
+            MimeSource {
+                source: CopySource::Bytes(gnome_copied.clone().into_boxed_slice()),
+                mime_type: copy::MimeType::Specific("x-special/gnome-copied-files".into()),
+            },
+        ];
+        if try_wayland_copy(sources, true) {
+            return Ok(());
+        }
+    }
+    let content = gdk::ContentProvider::new_union(&[
+        gdk::ContentProvider::for_bytes("text/uri-list", &glib::Bytes::from_owned(uri_list)),
+        gdk::ContentProvider::for_bytes(
+            "x-special/gnome-copied-files",
+            &glib::Bytes::from_owned(gnome_copied),
+        ),
+    ]);
+    display
+        .clipboard()
+        .set_content(Some(&content))
         .map_err(|e| e.to_string())
 }

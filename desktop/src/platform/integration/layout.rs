@@ -65,6 +65,10 @@ fn parse(state: &glib::Variant) -> Result<Vec<Output>, String> {
             return Err(invalid());
         }
         let connector = &monitors.first().ok_or_else(invalid)?.0;
+        // Output.scale represents physical pixels per Output.rect coordinate unit,
+        // preserving `rect.width * scale == physical_width` in both Mutter modes:
+        // logical layout (mode 1) divides mode dimensions by `scale`, whereas
+        // physical layout (mode 2) already reports coordinates in physical pixels.
         let divisor = if physical_layout { 1. } else { scale };
         let mut dimensions = None;
         for j in 0..physical.n_children() {
@@ -168,5 +172,42 @@ mod tests {
             }
         );
         assert_eq!(layout[0].scale, 1.5);
+    }
+
+    #[test]
+    fn physical_layout_keeps_physical_dimensions_and_unit_backing_scale() {
+        let spec = (
+            "DP-1".to_string(),
+            "vendor".to_string(),
+            "model".to_string(),
+            "serial".to_string(),
+        );
+        let mode = (
+            "mode".to_string(),
+            3840i32,
+            2160i32,
+            60f64,
+            2.0f64,
+            vec![1f64, 2.0],
+            Results::from_iter([("is-current".into(), true.to_variant())]),
+        );
+        let state = (
+            1u32,
+            vec![(spec.clone(), vec![mode], Results::new())],
+            vec![(0i32, 0i32, 2.0f64, 0u32, true, vec![spec], Results::new())],
+            Results::from_iter([("layout-mode".into(), 2u32.to_variant())]),
+        )
+            .to_variant();
+        let layout = parse(&state).unwrap();
+        assert_eq!(
+            layout[0].rect,
+            Bounds {
+                x: 0.,
+                y: 0.,
+                width: 3840.,
+                height: 2160.,
+            }
+        );
+        assert_eq!(layout[0].scale, 1.0);
     }
 }

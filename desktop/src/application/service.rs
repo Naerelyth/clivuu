@@ -55,7 +55,6 @@ struct State {
     preferences: super::preferences::Client,
     group_manager: super::group_manager::Client,
     tray: RefCell<Option<Rc<crate::platform::integration::tray::Tray>>>,
-    tray_capture_lock: RefCell<Option<crate::platform::integration::tray::CaptureMenuLock>>,
     recording: Rc<super::recording::Recording>,
     record_pending: RefCell<Option<gio::Cancellable>>,
     scrolling: super::scrolling::Status,
@@ -252,7 +251,6 @@ impl Service {
                 preferences: super::preferences::Client::new(&connection),
                 group_manager: super::group_manager::Client::new(&connection),
                 tray: RefCell::new(None),
-                tray_capture_lock: RefCell::new(None),
                 recording,
                 record_pending: RefCell::new(None),
                 scrolling: Rc::new(RefCell::new(None)),
@@ -302,15 +300,18 @@ impl Service {
                 if is_capture && state.busy.get() {
                     return;
                 }
-                if is_capture
-                    && let Some(tray) = state.tray.borrow().as_ref()
-                    && let Some((lock, _)) = tray.lock_capture()
-                {
-                    state.tray_capture_lock.replace(Some(lock));
-                }
+                let guard = if is_capture {
+                    state
+                        .tray
+                        .borrow()
+                        .as_ref()
+                        .map(|tray| tray.acquire_capture_guard())
+                } else {
+                    None
+                };
                 glib::MainContext::default().spawn_local(async move {
+                    let _guard = guard;
                     let result = state.execute(request).await;
-                    state.tray_capture_lock.borrow_mut().take();
                     if let Err(e) = result {
                         state.report_error(&e);
                     }
@@ -354,22 +355,6 @@ impl Service {
     }
 }
 impl State {
-    async fn begin_tray_capture(
-        &self,
-    ) -> Option<crate::platform::integration::tray::CaptureMenuLock> {
-        if let Some(existing) = self.tray_capture_lock.borrow_mut().take() {
-            return Some(existing);
-        }
-        let (lock, dismissed) = self.tray.borrow().as_ref()?.lock_capture()?;
-        if dismissed {
-            let _ = gio::CancellableFuture::new(
-                glib::timeout_future(std::time::Duration::from_millis(200)),
-                self.operation_cancel(),
-            )
-            .await;
-        }
-        Some(lock)
-    }
     fn operation_cancel(&self) -> gio::Cancellable {
         self.operation
             .borrow()
@@ -890,14 +875,18 @@ impl State {
             return Err(t("A capture or import session is already in progress"));
         }
         let _busy = Busy(&self.busy);
-        let _tray_capture = if matches!(command, "snip" | "record" | "scroll" | "barcode-scan") {
-            self.begin_tray_capture().await
-        } else {
-            None
-        };
         let operation = Scope::new(&self.work_cancel());
         self.operation.replace(Some(operation.token.clone()));
         let _operation = Operation(&self.operation);
+        let _tray_capture = if matches!(command, "snip" | "record" | "scroll" | "barcode-scan") {
+            let tray = self.tray.borrow().clone();
+            match tray {
+                Some(tray) => Some(tray.prepare_capture(&operation.token).await),
+                None => None,
+            }
+        } else {
+            None
+        };
 
         let configuration = self
             .configuration
@@ -914,7 +903,7 @@ impl State {
         if command == "pick-color" {
             let color = crate::platform::portal::pick_color(self.work_cancel()).await?;
             let color = format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2]);
-            display.clipboard().set_text(&color);
+            crate::platform::integration::clipboard::set_text(&display, &color);
             return Ok(json!({"color":color}));
         }
         if command == "barcode-decode" {
@@ -941,7 +930,7 @@ impl State {
                 &self.work_cancel(),
             )
             .await?;
-            display.clipboard().set_text(&text);
+            crate::platform::integration::clipboard::set_text(&display, &text);
             return Ok(json!({"text":text}));
         }
         if command == "reopen-capture" {

@@ -10,6 +10,68 @@ pub fn needs_owner() -> bool {
     crate::platform::env::profile().is_gnome()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenshotPermission {
+    Granted,
+    NeedsOwner,
+    Other,
+}
+
+/// Inspect GNOME's PermissionStore without mutating permissions (grants and
+/// denials remain owned by the system UI).
+pub async fn lookup_screenshot_permission(
+    connection: &gio::DBusConnection,
+    app_id: &str,
+    cancel: &gio::Cancellable,
+) -> Result<ScreenshotPermission, String> {
+    if !needs_owner() {
+        return Ok(ScreenshotPermission::Other);
+    }
+    let permission = gio::CancellableFuture::new(
+        connection.call_future(
+            Some("org.freedesktop.impl.portal.PermissionStore"),
+            "/org/freedesktop/impl/portal/PermissionStore",
+            "org.freedesktop.impl.portal.PermissionStore",
+            "Lookup",
+            Some(&("screenshot", "screenshot").to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            5000,
+        ),
+        cancel.clone(),
+    )
+    .await
+    .map_err(|_| t("Operation cancelled"))?;
+    match permission {
+        Ok(reply) => {
+            let Some(values) = reply
+                .child_value(0)
+                .get::<std::collections::HashMap<String, Vec<String>>>()
+            else {
+                return Ok(ScreenshotPermission::Other);
+            };
+            match values
+                .get(app_id)
+                .and_then(|v| v.first())
+                .map(String::as_str)
+            {
+                Some("yes") => Ok(ScreenshotPermission::Granted),
+                // Missing key or empty array (e.g. after revocation) will cause
+                // GNOME's portal to display its first-use AccessDialog again.
+                None => Ok(ScreenshotPermission::NeedsOwner),
+                Some(_) => Ok(ScreenshotPermission::Other),
+            }
+        }
+        Err(e)
+            if gio::DBusError::remote_error(&e)
+                .is_some_and(|name| name == "org.freedesktop.portal.Error.NotFound") =>
+        {
+            Ok(ScreenshotPermission::NeedsOwner)
+        }
+        Err(_) => Ok(ScreenshotPermission::Other),
+    }
+}
+
 pub struct Owner {
     window: gtk::Window,
     scope: crate::infrastructure::cancellation::Scope,

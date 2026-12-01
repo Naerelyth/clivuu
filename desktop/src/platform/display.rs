@@ -1,48 +1,9 @@
 //! Desktop service display policy. Capture APIs are deliberately independent.
 use super::env::{DesktopProfile, DisplayBackend};
 use clivuu_core::i18n::t;
-use gtk::gio;
 use std::{ffi::OsString, os::unix::process::CommandExt, process::Command};
 
-/// Regular UI and host subprocesses must not inherit layer-shell's preload hook.
-pub fn without_layer_shell(preload: &str) -> String {
-    preload
-        .split([':', ' '])
-        .filter(|s| {
-            !s.is_empty()
-                && std::path::Path::new(s)
-                    .file_name()
-                    .is_none_or(|n| n != "libgtk4-layer-shell.so.0")
-        })
-        .collect::<Vec<_>>()
-        .join(":")
-}
-
-/// Remove `libgtk4-layer-shell.so.0` and `CLIVUU_LAYER_PRELOADED` from a child `Command`.
-pub fn strip_layer_shell_from_command(command: &mut Command) {
-    if let Ok(preload) = std::env::var("LD_PRELOAD") {
-        let stripped = without_layer_shell(&preload);
-        if stripped.is_empty() {
-            command.env_remove("LD_PRELOAD");
-        } else {
-            command.env("LD_PRELOAD", stripped);
-        }
-    }
-    command.env_remove("CLIVUU_LAYER_PRELOADED");
-}
-
-/// Remove `libgtk4-layer-shell.so.0` and `CLIVUU_LAYER_PRELOADED` from a `gio::SubprocessLauncher`.
-pub fn strip_layer_shell_from_launcher(launcher: &gio::SubprocessLauncher) {
-    if let Ok(preload) = std::env::var("LD_PRELOAD") {
-        let stripped = without_layer_shell(&preload);
-        if stripped.is_empty() {
-            launcher.unsetenv("LD_PRELOAD");
-        } else {
-            launcher.setenv("LD_PRELOAD", &stripped, true);
-        }
-    }
-    launcher.unsetenv("CLIVUU_LAYER_PRELOADED");
-}
+pub use crate::infrastructure::process::without_layer_shell;
 
 /// Prefer a sibling bundled `libgtk4-layer-shell.so.0` (e.g. AppImage) before
 /// falling back to the system dynamic linker search path.

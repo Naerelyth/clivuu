@@ -6,6 +6,22 @@ use clivuu_core::{i18n::t, image::RgbaImage, image_ops};
 use gtk::{gio, glib, prelude::*};
 use std::{cell::Cell, io::Read, sync::Arc};
 
+enum FrameError {
+    Denied,
+    Message(String),
+}
+impl FrameError {
+    fn into_message(self, unregistered: bool) -> String {
+        match self {
+            Self::Denied if unregistered => t(
+                "Screenshot authorization failed. Quit Clivuu and start it from its installed application launcher. Reliable authorization from any launcher requires a portal with host Registry support.",
+            ),
+            Self::Denied => t("The system denied the capture or recording request"),
+            Self::Message(message) => message,
+        }
+    }
+}
+
 pub struct Screenshot {
     connection: gio::DBusConnection,
     destination: String,
@@ -75,80 +91,42 @@ impl Screenshot {
     ) -> Result<Arc<RgbaImage>, String> {
         if !self.authorized.get()
             && let Some(id) = &self.identity
-            && crate::platform::surfaces::authorization::needs_owner()
         {
-            // Only read permissions. Grants/denials are owned by the system UI.
-            let permission = gio::CancellableFuture::new(
-                self.connection.call_future(
-                    Some("org.freedesktop.impl.portal.PermissionStore"),
-                    "/org/freedesktop/impl/portal/PermissionStore",
-                    "org.freedesktop.impl.portal.PermissionStore",
-                    "Lookup",
-                    Some(&("screenshot", "screenshot").to_variant()),
-                    None,
-                    gio::DBusCallFlags::NONE,
-                    5000,
-                ),
-                cancel.clone(),
-            )
-            .await
-            .map_err(|_| t("Operation cancelled"))?;
-            let missing = match permission {
-                Ok(reply) => reply
-                    .child_value(0)
-                    .get::<std::collections::HashMap<String, Vec<String>>>()
-                    .is_some_and(|values| {
-                        if values
-                            .get(id)
-                            .and_then(|v| v.first())
-                            .is_some_and(|s| s == "yes")
-                        {
-                            self.authorized.set(true);
-                        }
-                        !values.contains_key(id)
-                    }),
-                Err(e) => gio::DBusError::remote_error(&e)
-                    .is_some_and(|name| name == "org.freedesktop.portal.Error.NotFound"),
-            };
-            if missing {
-                let parent = crate::platform::surfaces::authorization::Owner::new(cancel);
-                parent.activate().await?;
-                // Authorization and capture are one portal request. The owner
-                // is transparent; reuse the returned still instead of taking
-                // a second screenshot (and triggering a second shutter flash).
-                let result = self.frame(pool, parent.cancellable()).await;
-                drop(parent);
-                if result.is_ok() {
-                    self.authorized.set(true);
+            use crate::platform::surfaces::authorization::{self, ScreenshotPermission};
+            match authorization::lookup_screenshot_permission(&self.connection, id, cancel).await? {
+                ScreenshotPermission::Granted => self.authorized.set(true),
+                ScreenshotPermission::NeedsOwner => {
+                    let parent = authorization::Owner::new(cancel);
+                    parent.activate().await?;
+                    // Authorization and capture are one portal request. The owner
+                    // is transparent; reuse the returned still instead of taking
+                    // a second screenshot (and triggering a second shutter flash).
+                    let result = self.frame(pool, parent.cancellable()).await;
+                    drop(parent);
+                    if result.is_ok() {
+                        self.authorized.set(true);
+                    }
+                    return result.map_err(|e| e.into_message(self.identity.is_none()));
                 }
-                return result;
+                ScreenshotPermission::Other => {}
             }
         }
         let result = self.frame(pool, cancel).await;
         if result.is_err() {
             self.authorized.set(false);
         }
-        if self.identity.is_none()
-            && result
-                .as_ref()
-                .is_err_and(|e| e == &t("The system denied the capture or recording request"))
-        {
-            return Err(t(
-                "Screenshot authorization failed. Quit Clivuu and start it from its installed application launcher. Reliable authorization from any launcher requires a portal with host Registry support.",
-            ));
-        }
-        result
+        result.map_err(|e| e.into_message(self.identity.is_none()))
     }
     async fn frame(
         &self,
         pool: &TaskPool,
         cancel: &gio::Cancellable,
-    ) -> Result<Arc<RgbaImage>, String> {
+    ) -> Result<Arc<RgbaImage>, FrameError> {
         let options = Results::from_iter([
             ("interactive".into(), false.to_variant()),
             ("modal".into(), false.to_variant()),
         ]);
-        let result = portal::request(
+        let result = match portal::request_with_status(
             &self.connection,
             &self.destination,
             "Screenshot",
@@ -157,8 +135,20 @@ impl Screenshot {
             options,
             cancel,
         )
-        .await?;
-        Self::image(result, pool, cancel).await
+        .await
+        .map_err(FrameError::Message)?
+        {
+            portal::Response::Ok(results) => results,
+            portal::Response::Cancelled => {
+                return Err(FrameError::Message(t(
+                    "System authorization or selection was cancelled",
+                )));
+            }
+            portal::Response::Denied => return Err(FrameError::Denied),
+        };
+        Self::image(result, pool, cancel)
+            .await
+            .map_err(FrameError::Message)
     }
     async fn image(
         result: Results,

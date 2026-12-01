@@ -8,6 +8,11 @@ use std::{collections::HashMap, time::Duration};
 pub const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 pub const PATH: &str = "/org/freedesktop/portal/desktop";
 pub type Results = HashMap<String, glib::Variant>;
+pub enum Response {
+    Ok(Results),
+    Cancelled,
+    Denied,
+}
 struct Request {
     connection: gio::DBusConnection,
     destination: String,
@@ -70,6 +75,32 @@ pub async fn request_optional(
     options: Results,
     cancellable: &gio::Cancellable,
 ) -> Result<Option<Results>, String> {
+    match request_with_status(
+        connection,
+        destination,
+        interface,
+        method,
+        arguments,
+        options,
+        cancellable,
+    )
+    .await?
+    {
+        Response::Ok(results) => Ok(Some(results)),
+        Response::Cancelled => Ok(None),
+        Response::Denied => Err(t("The system denied the capture or recording request")),
+    }
+}
+
+pub async fn request_with_status(
+    connection: &gio::DBusConnection,
+    destination: &str,
+    interface: &str,
+    method: &str,
+    arguments: Vec<glib::Variant>,
+    options: Results,
+    cancellable: &gio::Cancellable,
+) -> Result<Response, String> {
     glib::future_with_timeout(
         Duration::from_secs(120),
         request_inner(
@@ -93,7 +124,7 @@ async fn request_inner(
     mut arguments: Vec<glib::Variant>,
     mut options: Results,
     cancellable: &gio::Cancellable,
-) -> Result<Option<Results>, String> {
+) -> Result<Response, String> {
     if cancellable.is_cancelled() {
         return Err(t("Operation cancelled"));
     }
@@ -168,9 +199,9 @@ async fn request_inner(
     let (code, values) = result?;
     request.complete = true;
     match code {
-        0 => Ok(Some(values)),
-        1 => Ok(None),
-        _ => Err(t("The system denied the capture or recording request")),
+        0 => Ok(Response::Ok(values)),
+        1 => Ok(Response::Cancelled),
+        _ => Ok(Response::Denied),
     }
 }
 pub async fn pick_color(cancellable: gio::Cancellable) -> Result<[u8; 3], String> {

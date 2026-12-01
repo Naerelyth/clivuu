@@ -2,7 +2,7 @@
 //! Resolve renamed launchers using standard Desktop Entry metadata; never tie
 //! window grouping to a package format or change the business D-Bus endpoint.
 use gtk::{gdk, gio, glib, glib::translate::*, prelude::*};
-use std::ffi::CString;
+use std::{cell::OnceCell, ffi::CString, sync::OnceLock};
 
 pub const APPLICATION_ID: &str = "io.github.naerelyth.clivuu";
 const DESKTOP: &str = "io.github.naerelyth.clivuu.desktop";
@@ -39,30 +39,83 @@ fn installed() -> Option<gio::DesktopAppInfo> {
 }
 
 /// Resolved launcher ID, shared by windows, system consent and notifications.
+/// Cached once per process to avoid repeatedly scanning `.desktop` entries.
 pub fn desktop_id() -> Option<String> {
-    installed()
-        .and_then(|info| info.id())
-        .map(|id| id.trim_end_matches(".desktop").to_owned())
+    static CACHED: OnceLock<Option<String>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            installed()
+                .and_then(|info| info.id())
+                .map(|id| id.trim_end_matches(".desktop").to_owned())
+        })
+        .clone()
 }
+
+fn configure_x11_program_class(display: &gdk::Display, id: &CString) {
+    // SAFETY: loaded GTK's X11 API, exact header signature, concrete
+    // display verified. Set before this window's surface is realized.
+    unsafe {
+        let symbol = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"gdk_x11_display_set_program_class".as_ptr(),
+        );
+        if !symbol.is_null() {
+            let set: unsafe extern "C" fn(*mut gdk::ffi::GdkDisplay, *const libc::c_char) =
+                std::mem::transmute(symbol);
+            set(display.to_glib_none().0, id.as_ptr());
+        }
+    }
+}
+
+fn configure_wayland_app_id(surface: &gdk::Surface, id: &CString) {
+    if surface.type_().name() != "GdkWaylandToplevel" {
+        return;
+    }
+    // SAFETY: exact gdkwaylandtoplevel.h signature; never call a
+    // Wayland function on an X11 surface or a layer-shell window.
+    unsafe {
+        let symbol = libc::dlsym(
+            libc::RTLD_DEFAULT,
+            c"gdk_wayland_toplevel_set_application_id".as_ptr(),
+        );
+        if !symbol.is_null() {
+            let set: unsafe extern "C" fn(*mut gdk::ffi::GdkSurface, *const libc::c_char) =
+                std::mem::transmute(symbol);
+            set(surface.to_glib_none().0, id.as_ptr());
+        }
+    }
+}
+
+fn app_icon_texture() -> Option<gdk::Texture> {
+    thread_local! {
+        static ICON: OnceCell<Option<gdk::Texture>> = const { OnceCell::new() };
+    }
+    ICON.with(|cell| {
+        cell.get_or_init(|| {
+            let bytes =
+                glib::Bytes::from_static(include_bytes!("../../../../assets/icons/clivoo.svg"));
+            let stream = gio::MemoryInputStream::from_bytes(&bytes);
+            gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
+                &stream,
+                128,
+                128,
+                true,
+                None::<&gio::Cancellable>,
+            )
+            .ok()
+            .map(|pixbuf| gdk::Texture::for_pixbuf(&pixbuf))
+        })
+        .clone()
+    })
+}
+
 pub fn configure(window: &impl IsA<gtk::Window>) {
     let window = window.as_ref();
     let id = CString::new(desktop_id().unwrap_or_else(|| APPLICATION_ID.into()))
         .expect("desktop file ID");
     let display = gtk::prelude::WidgetExt::display(window);
     if crate::platform::env::is_gdk_x11(&display) {
-        // SAFETY: loaded GTK's X11 API, exact header signature, concrete
-        // display verified. Set before this window's surface is realized.
-        unsafe {
-            let symbol = libc::dlsym(
-                libc::RTLD_DEFAULT,
-                c"gdk_x11_display_set_program_class".as_ptr(),
-            );
-            if !symbol.is_null() {
-                let set: unsafe extern "C" fn(*mut gdk::ffi::GdkDisplay, *const libc::c_char) =
-                    std::mem::transmute(symbol);
-                set(display.to_glib_none().0, id.as_ptr());
-            }
-        }
+        configure_x11_program_class(&display, &id);
     }
     // Wayland has no xdg_toplevel during GTK's realize signal yet. Apply
     // the ID after mapping, when GDK's public setter can send set_app_id.
@@ -70,36 +123,13 @@ pub fn configure(window: &impl IsA<gtk::Window>) {
         let Some(surface) = window.surface() else {
             return;
         };
-        if surface.type_().name() == "GdkWaylandToplevel" {
-            // SAFETY: exact gdkwaylandtoplevel.h signature; never call a
-            // Wayland function on an X11 surface or a layer-shell window.
-            unsafe {
-                let symbol = libc::dlsym(
-                    libc::RTLD_DEFAULT,
-                    c"gdk_wayland_toplevel_set_application_id".as_ptr(),
-                );
-                if !symbol.is_null() {
-                    let set: unsafe extern "C" fn(*mut gdk::ffi::GdkSurface, *const libc::c_char) =
-                        std::mem::transmute(symbol);
-                    set(surface.to_glib_none().0, id.as_ptr());
-                }
-            }
-        }
+        configure_wayland_app_id(&surface, &id);
         // X11 taskbars can also use the actual texture when no launcher has
         // been installed. Keep the icon independent of the transient mount.
-        if let Ok(toplevel) = surface.downcast::<gdk::Toplevel>() {
-            let bytes =
-                glib::Bytes::from_static(include_bytes!("../../../../assets/icons/clivoo.svg"));
-            let stream = gio::MemoryInputStream::from_bytes(&bytes);
-            if let Ok(pixbuf) = gtk::gdk_pixbuf::Pixbuf::from_stream_at_scale(
-                &stream,
-                128,
-                128,
-                true,
-                None::<&gio::Cancellable>,
-            ) {
-                toplevel.set_icon_list(&[gdk::Texture::for_pixbuf(&pixbuf)]);
-            }
+        if let Ok(toplevel) = surface.downcast::<gdk::Toplevel>()
+            && let Some(texture) = app_icon_texture()
+        {
+            toplevel.set_icon_list(&[texture]);
         }
     });
 }

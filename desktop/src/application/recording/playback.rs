@@ -390,21 +390,7 @@ impl Playback {
         if copy {
             let display =
                 gdk::Display::default().ok_or_else(|| t("The desktop service is unavailable"))?;
-            let uri = gio::File::for_path(&path).uri();
-            let content = gdk::ContentProvider::new_union(&[
-                gdk::ContentProvider::for_bytes(
-                    "text/uri-list",
-                    &glib::Bytes::from_owned(format!("{uri}\r\n").into_bytes()),
-                ),
-                gdk::ContentProvider::for_bytes(
-                    "x-special/gnome-copied-files",
-                    &glib::Bytes::from_owned(format!("copy\n{uri}").into_bytes()),
-                ),
-            ]);
-            display
-                .clipboard()
-                .set_content(Some(&content))
-                .map_err(|e| e.to_string())?;
+            crate::platform::integration::clipboard::set_file_uri(&display, &path)?;
         }
         Ok(Some((path, settings["video-save-notify"] != false)))
     }

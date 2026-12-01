@@ -159,12 +159,7 @@ pub fn recognize_blocking(
         .try_clone()
         .map_err(|e| TaskError::Failed(e.to_string()))?;
 
-    if let Ok(preload) = std::env::var("LD_PRELOAD") {
-        command.env(
-            "LD_PRELOAD",
-            crate::platform::display::without_layer_shell(&preload),
-        );
-    }
+    crate::infrastructure::process::strip_layer_shell_from_command(&mut command);
     command
         .stdin(Stdio::from(input))
         .stdout(Stdio::from(out_child))
@@ -779,7 +774,7 @@ fn fetch_verified_asset(
             }
             let resume = attempt == 0 && existing_len > 0 && existing_len < asset.size;
 
-            let mut cmd = Command::new(&curl);
+            let mut cmd = crate::infrastructure::process::host_command(&curl);
             cmd.args([
                 "--fail",
                 "--location",

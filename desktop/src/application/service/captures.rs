@@ -319,7 +319,7 @@ impl State {
                     return Ok(json!({"cancelled":true}));
                 }
                 capture::Selected::RecognizedText { text, rect } => {
-                    display.clipboard().set_text(&text);
+                    crate::platform::integration::clipboard::set_text(display, &text);
                     return Ok(json!({"text":text,"rect":rect}));
                 }
                 capture::Selected::TextPin { text, rect } => {
@@ -412,7 +412,7 @@ impl State {
                     return Ok(json!({"cancelled":true}));
                 }
                 Some(capture::Selected::RecognizedText { text, rect }) => {
-                    display.clipboard().set_text(&text);
+                    crate::platform::integration::clipboard::set_text(display, &text);
                     return Ok(json!({"text":text,"rect":rect}));
                 }
                 Some(capture::Selected::TextPin { text, rect }) => {

@@ -19,7 +19,7 @@ pub fn launcher(flags: gio::SubprocessFlags) -> gio::SubprocessLauncher {
     let launcher = gio::SubprocessLauncher::new(flags);
     launcher.setenv("GDK_BACKEND", backend().as_str(), true);
     // Regular xdg_toplevels need no layer-shell interposition.
-    super::display::strip_layer_shell_from_launcher(&launcher);
+    crate::infrastructure::process::strip_layer_shell_from_launcher(&launcher);
     launcher
 }
 

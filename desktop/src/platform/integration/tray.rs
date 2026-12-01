@@ -11,9 +11,103 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
+    time::Duration,
 };
 mod gnome;
-pub use gnome::CaptureMenuLock;
+
+/// Desktop-agnostic RAII guard keeping tray popup behavior coordinated while a
+/// capture or recording session is active.
+pub struct CaptureGuard {
+    on_drop: Option<Box<dyn FnOnce()>>,
+}
+
+impl CaptureGuard {
+    pub(super) fn new(on_drop: impl FnOnce() + 'static) -> Self {
+        Self {
+            on_drop: Some(Box::new(on_drop)),
+        }
+    }
+
+    fn noop() -> Self {
+        Self { on_drop: None }
+    }
+}
+
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        if let Some(f) = self.on_drop.take() {
+            f();
+        }
+    }
+}
+
+pub(super) enum ActivateAction {
+    DispatchNow,
+    QueueCapture { refresh: bool },
+    Ignore,
+}
+
+pub(super) struct MenuOpenOutcome {
+    pub ignore: bool,
+    pub refresh: bool,
+}
+
+pub(super) trait TrayHostPolicy {
+    fn status(&self) -> &'static str;
+    fn menu_path(&self) -> &'static str;
+    fn reset(&self);
+    fn is_capture_locked(&self) -> bool;
+    fn is_menu_suppressed(&self) -> bool;
+    fn suppressed_root_layout(&self) -> Option<glib::Variant>;
+    fn on_activate(&self, menu_open: bool) -> ActivateAction;
+    fn on_capture_dispatched(&self) -> bool;
+    fn on_menu_opened(self: Rc<Self>, menu_open: &Cell<bool>) -> MenuOpenOutcome;
+    fn lock_capture(
+        self: Rc<Self>,
+        menu_open: &Cell<bool>,
+        refresh: Rc<dyn Fn()>,
+    ) -> (CaptureGuard, Option<Duration>);
+}
+
+struct StandardHost;
+
+impl TrayHostPolicy for StandardHost {
+    fn status(&self) -> &'static str {
+        "Active"
+    }
+    fn menu_path(&self) -> &'static str {
+        MENU_PATH
+    }
+    fn reset(&self) {}
+    fn is_capture_locked(&self) -> bool {
+        false
+    }
+    fn is_menu_suppressed(&self) -> bool {
+        false
+    }
+    fn suppressed_root_layout(&self) -> Option<glib::Variant> {
+        None
+    }
+    fn on_activate(&self, _menu_open: bool) -> ActivateAction {
+        ActivateAction::DispatchNow
+    }
+    fn on_capture_dispatched(&self) -> bool {
+        false
+    }
+    fn on_menu_opened(self: Rc<Self>, _menu_open: &Cell<bool>) -> MenuOpenOutcome {
+        MenuOpenOutcome {
+            ignore: false,
+            refresh: false,
+        }
+    }
+    fn lock_capture(
+        self: Rc<Self>,
+        _menu_open: &Cell<bool>,
+        _refresh: Rc<dyn Fn()>,
+    ) -> (CaptureGuard, Option<Duration>) {
+        (CaptureGuard::noop(), None)
+    }
+}
 
 const ITEM: &str = "org.kde.StatusNotifierItem";
 const MENU: &str = "com.canonical.dbusmenu";
@@ -140,7 +234,7 @@ pub struct Tray {
     invoke: Rc<dyn Fn(Value)>,
     cancel: gio::Cancellable,
     menu_open: Cell<bool>,
-    gnome: Option<Rc<gnome::GnomeHost>>,
+    host: Rc<dyn TrayHostPolicy>,
     pending_capture: RefCell<Option<Value>>,
     capture_timer: RefCell<Option<glib::SourceId>>,
 }
@@ -179,10 +273,10 @@ impl Tray {
     ) -> Result<Rc<Self>, String> {
         let (icons, icon) = icon_location();
         let revision = Cell::new(1);
-        let gnome = if gnome_host {
-            Some(gnome::GnomeHost::new(connection, &revision, &icons)?)
+        let host: Rc<dyn TrayHostPolicy> = if gnome_host {
+            gnome::GnomeHost::new(connection, &revision, &icons)?
         } else {
-            None
+            Rc::new(StandardHost)
         };
         let this = Rc::new(Self {
             connection: connection.clone(),
@@ -207,7 +301,7 @@ impl Tray {
             invoke: Rc::new(invoke),
             cancel: gio::Cancellable::new(),
             menu_open: Cell::new(false),
-            gnome,
+            host,
             pending_capture: RefCell::new(None),
             capture_timer: RefCell::new(None),
         });
@@ -273,9 +367,7 @@ impl Tray {
     }
     fn new_owner(&self) -> u64 {
         self.menu_open.set(false);
-        if let Some(gnome) = &self.gnome {
-            gnome.reset();
-        }
+        self.host.reset();
         self.pending_capture.borrow_mut().take();
         if let Some(id) = self.capture_timer.borrow_mut().take() {
             id.remove();
@@ -291,7 +383,9 @@ impl Tray {
         let weak = Rc::downgrade(self);
         let connection = self.connection.clone();
         let cancel = self.cancel.clone();
-        let unique = connection.unique_name().unwrap().to_string();
+        let Some(unique) = connection.unique_name().map(|s| s.to_string()) else {
+            return;
+        };
         glib::MainContext::default().spawn_local(async move {
             let result = gio::CancellableFuture::new(
                 connection.call_future(
@@ -360,21 +454,34 @@ impl Tray {
             Some(&(self.revision.get(), 0i32).to_variant()),
         );
     }
-    pub fn lock_capture(self: &Rc<Self>) -> Option<(CaptureMenuLock, bool)> {
-        let gnome = self.gnome.as_ref()?;
+    fn lock_capture_inner(self: &Rc<Self>) -> (CaptureGuard, Option<Duration>) {
         self.pending_capture.borrow_mut().take();
         if let Some(id) = self.capture_timer.borrow_mut().take() {
             id.remove();
         }
         let weak = Rc::downgrade(self);
-        Some(gnome.lock_capture(
+        self.host.clone().lock_capture(
             &self.menu_open,
             Rc::new(move || {
                 if let Some(this) = weak.upgrade() {
                     this.refresh();
                 }
             }),
-        ))
+        )
+    }
+    /// Acquire a capture coordination guard synchronously (used while handing a
+    /// tray-initiated capture command to an async task).
+    pub fn acquire_capture_guard(self: &Rc<Self>) -> CaptureGuard {
+        self.lock_capture_inner().0
+    }
+    /// Coordinate tray menu dismissal and suppression across an interactive
+    /// capture session. Any desktop-specific settling delay stays encapsulated here.
+    pub async fn prepare_capture(self: &Rc<Self>, cancel: &gio::Cancellable) -> CaptureGuard {
+        let (guard, settle) = self.lock_capture_inner();
+        if let Some(delay) = settle {
+            let _ = gio::CancellableFuture::new(glib::timeout_future(delay), cancel.clone()).await;
+        }
+        guard
     }
     fn new_icon(&self) {
         let _ = self
@@ -398,11 +505,7 @@ impl Tray {
                 "Category" => "ApplicationStatus".to_variant(),
                 "Id" => "clivuu".to_variant(),
                 "Title" => t("Clivuu").to_variant(),
-                "Status" => self
-                    .gnome
-                    .as_ref()
-                    .map_or("Active", |g| g.status())
-                    .to_variant(),
+                "Status" => self.host.status().to_variant(),
                 "IconName" => if self.state.get().recording {
                     "media-record-symbolic"
                 } else {
@@ -411,11 +514,9 @@ impl Tray {
                 .to_variant(),
                 "IconThemePath" => self.icons.to_variant(),
                 "ItemIsMenu" => false.to_variant(),
-                "Menu" => glib::variant::ObjectPath::try_from(
-                    self.gnome.as_ref().map_or(MENU_PATH, |g| g.menu_path()),
-                )
-                .unwrap()
-                .to_variant(),
+                "Menu" => glib::variant::ObjectPath::try_from(self.host.menu_path())
+                    .unwrap()
+                    .to_variant(),
                 _ => "".to_variant(),
             }
         } else {
@@ -722,7 +823,7 @@ impl Tray {
                 r["mode"] = json!(mode);
             }
             if matches!(e.command, "snip" | "record") {
-                if !self.gnome.as_ref().is_some_and(|g| g.has_active_capture()) {
+                if !self.host.is_capture_locked() {
                     self.queue_capture(r);
                 }
             } else {
@@ -752,9 +853,7 @@ impl Tray {
                         if let Some(request) = request {
                             (this.invoke)(request);
                         }
-                        if let Some(gnome) = &this.gnome
-                            && gnome.on_capture_dispatched()
-                        {
+                        if this.host.on_capture_dispatched() {
                             this.refresh();
                         }
                     }
@@ -764,14 +863,12 @@ impl Tray {
     fn event(self: &Rc<Self>, id: i32, event: &str) {
         match (id, event) {
             (0, "opened") => {
-                if let Some(gnome) = &self.gnome {
-                    let (ignore, changed) = gnome.on_menu_opened(&self.menu_open);
-                    if changed {
-                        self.refresh();
-                    }
-                    if ignore {
-                        return;
-                    }
+                let outcome = self.host.clone().on_menu_opened(&self.menu_open);
+                if outcome.refresh {
+                    self.refresh();
+                }
+                if outcome.ignore {
+                    return;
                 }
                 self.menu_open.set(true);
                 // Reopening the popup cancels an activation still settling.
@@ -803,15 +900,15 @@ impl Tray {
             match method {
                 "Activate" => {
                     let r = json!({"protocol": version, "command": "snip"});
-                    if let Some(gnome) = &self.gnome {
-                        if !gnome.has_active_capture() {
-                            if gnome.on_activate(self.menu_open.get()) {
+                    match self.host.on_activate(self.menu_open.get()) {
+                        ActivateAction::DispatchNow => (self.invoke)(r),
+                        ActivateAction::QueueCapture { refresh } => {
+                            if refresh {
                                 self.refresh();
                             }
                             self.queue_capture(r);
                         }
-                    } else {
-                        (self.invoke)(r);
+                        ActivateAction::Ignore => {}
                     }
                 }
                 "SecondaryActivate" => {
@@ -822,12 +919,14 @@ impl Tray {
             };
             return Some(().to_variant());
         }
-        let suppressed = self.gnome.as_ref().is_some_and(|g| g.is_menu_suppressed());
+        let suppressed = self.host.is_menu_suppressed();
         Some(match method {
             "GetLayout" => {
                 let (parent, depth, _) = args.get::<(i32, i32, Vec<String>)>()?;
-                let layout = if suppressed && parent == 0 {
-                    gnome::GnomeHost::empty_root_layout()
+                let layout = if parent == 0
+                    && let Some(empty) = self.host.suppressed_root_layout()
+                {
+                    empty
                 } else {
                     self.layout_node(parent, depth)
                 };
@@ -965,7 +1064,7 @@ mod tests {
             // On KDE/niri/Hyprland (standard non-GNOME hosts), Activate and
             // SecondaryActivate dispatch immediately with no artificial delay
             // and never redirect Menu away from /MenuBar.
-            assert!(tray.lock_capture().is_none());
+            assert!(tray.lock_capture_inner().1.is_none());
             item("Activate").await.unwrap();
             assert_eq!(calls.borrow_mut().pop().unwrap()["command"], "snip");
             item("SecondaryActivate").await.unwrap();
@@ -1280,8 +1379,8 @@ mod tests {
                 MENU_PATH
             );
 
-            let (lock, dismissed) = tray.lock_capture().unwrap();
-            assert!(!dismissed);
+            let (lock, settle) = tray.lock_capture_inner();
+            assert!(settle.is_none());
             let (_, suppressed_root): LayoutReply =
                 layout_children(MENU_PATH).await.unwrap().get().unwrap();
             assert!(suppressed_root.2.is_empty());
