@@ -174,8 +174,7 @@ impl Pins {
             hosts: RefCell::new(None),
             menu: RefCell::new(None),
             display: display.clone(),
-            gnome: display.type_().name() == "GdkX11Display"
-                && crate::platform::display::is_gnome(),
+            gnome: crate::platform::env::is_gnome_x11_display(display),
             pool,
             callback: Rc::new(callback),
             drag: RefCell::new(None),

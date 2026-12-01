@@ -30,7 +30,8 @@ pub async fn query(
     outputs: &[Output],
     cancel: &gio::Cancellable,
 ) -> Result<Vec<Window>, String> {
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+    let profile = crate::platform::env::profile();
+    if profile.has_hyprland_ipc {
         let clients = json(&["hyprctl", "-j", "clients"], cancel).await?;
         let monitors = json(&["hyprctl", "-j", "monitors"], cancel).await?;
         let visible: Vec<_> = monitors
@@ -47,7 +48,7 @@ pub async fn query(
             .collect();
         return Ok(clients.as_array().into_iter().flatten().filter(|w|w["mapped"].as_bool()!=Some(false)&&w["hidden"].as_bool()!=Some(true)&&visible.contains(&w["workspace"]["id"])).filter_map(|w|rect(&serde_json::json!({"x":w["at"][0],"y":w["at"][1],"width":w["size"][0],"height":w["size"][1]})).map(|rect|Window{rect,focused:w["focusHistoryID"].as_i64()==Some(0)})).collect());
     }
-    if std::env::var_os("NIRI_SOCKET").is_some() {
+    if profile.has_niri_ipc {
         let windows = json(&["niri", "msg", "--json", "windows"], cancel).await?;
         let workspaces = json(&["niri", "msg", "--json", "workspaces"], cancel).await?;
         let monitors = display.monitors();
@@ -71,6 +72,5 @@ pub async fn query(
 }
 /// Availability describes installed native compositor providers, not Shell code.
 pub fn available() -> bool {
-    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
-        || std::env::var_os("NIRI_SOCKET").is_some()
+    crate::platform::env::capabilities().supports_window_detection
 }

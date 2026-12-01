@@ -39,7 +39,7 @@ impl Offer {
         cancel: &gio::Cancellable,
     ) -> Result<Self, String> {
         let clipboard = display.clipboard();
-        if display.type_().name() == "GdkWaylandDisplay" {
+        if crate::platform::env::is_gdk_wayland(display) {
             let task = pool
                 .submit(|token| {
                     token.check()?;

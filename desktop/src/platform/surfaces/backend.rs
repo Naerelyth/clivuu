@@ -25,10 +25,12 @@ pub struct MenuWatch {
 }
 impl Backend {
     pub fn detect(display: &gdk::Display) -> Result<Self, String> {
-        match display.type_().name() {
-            "GdkX11Display" => Ok(Self::X11(Rc::new(x11::Backend::load()?))),
-            "GdkWaylandDisplay" => Ok(Self::Layer(Rc::new(layer_shell::Backend::load()?))),
-            _ => Err(t("The desktop service is unavailable")),
+        if crate::platform::env::is_gdk_x11(display) {
+            Ok(Self::X11(Rc::new(x11::Backend::load()?)))
+        } else if crate::platform::env::is_gdk_wayland(display) {
+            Ok(Self::Layer(Rc::new(layer_shell::Backend::load()?)))
+        } else {
+            Err(t("The desktop service is unavailable"))
         }
     }
     pub fn uses_native_focus(&self) -> bool {

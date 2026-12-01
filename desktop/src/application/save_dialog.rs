@@ -23,9 +23,7 @@ pub async fn choose(
         return Err(t("Operation cancelled"));
     }
     let options = Options::new(media, name);
-    let wayland =
-        gtk::gdk::Display::default().is_some_and(|d| d.type_().name() == "GdkWaylandDisplay");
-    if native_ui::backend() != "wayland" || wayland {
+    if !native_ui::needs_subprocess(gtk::gdk::Display::default().as_ref()) {
         return save_dialog::choose(&options, cancel).await;
     }
     let arguments = serde_json::to_string(&options).map_err(|e| e.to_string())?;
@@ -58,6 +56,9 @@ pub fn run() -> glib::ExitCode {
     if let Err(e) = native_ui::initialize() {
         eprintln!("{e}");
         return glib::ExitCode::FAILURE;
+    }
+    if let Ok(values) = clivuu_core::config::read() {
+        clivuu_core::i18n::initialize(values.get("language").and_then(|v| v.as_str()));
     }
     let app = gtk::Application::builder()
         .application_id(crate::platform::integration::identity::APPLICATION_ID)

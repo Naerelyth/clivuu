@@ -7,11 +7,7 @@ use std::time::Duration;
 /// GNOME's AccessDialog alone checks that a named caller is foreground.
 /// Other desktops must keep their portal's native activation/consent behavior.
 pub fn needs_owner() -> bool {
-    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
-        desktop
-            .split(':')
-            .any(|name| name.eq_ignore_ascii_case("GNOME"))
-    })
+    crate::platform::env::profile().is_gnome()
 }
 
 pub struct Owner {

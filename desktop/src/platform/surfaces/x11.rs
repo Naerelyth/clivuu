@@ -50,7 +50,7 @@ thread_local! {
 /// themed cursor immediately even if mapped under a stationary pointer or panel click.
 fn set_surface_cursor(surface: &gdk::Surface, cursor: Option<&gdk::Cursor>) {
     let display = surface.display();
-    if display.type_().name() != "GdkX11Display" {
+    if !crate::platform::env::is_gdk_x11(&display) {
         return;
     }
     SURFACE_CURSOR_API.with(|cell| {
@@ -82,7 +82,7 @@ pub struct CursorThemeWatch {
 }
 impl CursorThemeWatch {
     pub fn new(display: &gdk::Display) -> Result<Option<Self>, String> {
-        if display.type_().name() != "GdkX11Display" {
+        if !crate::platform::env::is_gdk_x11(display) {
             return Ok(None);
         }
         let library = Rc::new(Library::open(c"libgtk-4.so.1")?);

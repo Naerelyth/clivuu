@@ -29,8 +29,7 @@ pub async fn capture(
     let limit = Selection::new(outputs.to_vec(), vec![], None)
         .ok_or_else(|| t("Invalid monitor layout"))?
         .limit;
-    let gnome = std::env::var("XDG_CURRENT_DESKTOP")
-        .is_ok_and(|s| s.split(':').any(|s| s.eq_ignore_ascii_case("GNOME")));
+    let gnome = crate::platform::env::profile().is_gnome();
     let session = if gnome {
         // The existing native GNOME capture API supports a virtual-desktop
         // area, including mixed-scale monitors, and embedded cursor pixels.

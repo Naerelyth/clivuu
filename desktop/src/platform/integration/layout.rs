@@ -8,9 +8,7 @@ pub async fn outputs(
     display: &gdk::Display,
     cancel: &gio::Cancellable,
 ) -> Result<Vec<Output>, String> {
-    if !std::env::var("XDG_CURRENT_DESKTOP")
-        .is_ok_and(|s| s.split(':').any(|s| s.eq_ignore_ascii_case("GNOME")))
-    {
+    if !crate::platform::env::capabilities().uses_mutter_screencast {
         return Ok(gdk_outputs(display));
     }
     mutter_outputs(connection, cancel).await

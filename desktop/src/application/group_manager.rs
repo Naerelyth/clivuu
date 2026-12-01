@@ -20,41 +20,22 @@ pub enum OpenMode {
     Switcher,
 }
 
-pub struct Client(gio::DBusConnection);
+pub struct Client(crate::platform::native_ui::WindowClient);
 
 impl Client {
     pub fn new(connection: &gio::DBusConnection) -> Self {
-        Self(connection.clone())
-    }
-
-    async fn running(&self) -> Result<bool, String> {
-        self.0
-            .call_future(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                "org.freedesktop.DBus",
-                "NameHasOwner",
-                Some(&(BUS,).to_variant()),
-                None,
-                gio::DBusCallFlags::NONE,
-                5000,
-            )
-            .await
-            .map_err(|e| e.to_string())?
-            .get::<(bool,)>()
-            .map(|v| v.0)
-            .ok_or_else(|| t("Invalid desktop response"))
+        Self(crate::platform::native_ui::WindowClient::new(
+            connection,
+            BUS,
+            PATH,
+            INTERFACE,
+            "--group-manager",
+        ))
     }
 
     pub async fn command(&self, action: &str) -> Result<(), String> {
         let payload = json!({ "action": action }).to_string();
-        if self.running().await?
-            && let Err(e) = self.call(&payload).await
-            && !endpoint_absent(&e)
-        {
-            return Err(e.to_string());
-        }
-        Ok(())
+        self.0.command(&payload).await
     }
 
     pub fn notify_refresh(&self) {
@@ -62,22 +43,6 @@ impl Client {
         glib::MainContext::default().spawn_local(async move {
             let _ = client.command("refresh").await;
         });
-    }
-
-    async fn call(&self, payload: &str) -> Result<(), glib::Error> {
-        self.0
-            .call_future(
-                Some(BUS),
-                PATH,
-                INTERFACE,
-                "Command",
-                Some(&(payload,).to_variant()),
-                None,
-                gio::DBusCallFlags::NO_AUTO_START,
-                10000,
-            )
-            .await?;
-        Ok(())
     }
 
     pub async fn open(&self, mode: OpenMode) -> Result<(), String> {
@@ -89,52 +54,8 @@ impl Client {
             OpenMode::Switcher => json!({ "action": "present", "mode": "switcher" }),
         }
         .to_string();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let mut exited = None;
-        loop {
-            if self.running().await? {
-                match self.call(&payload).await {
-                    Ok(()) => return Ok(()),
-                    Err(e) if endpoint_absent(&e) => {}
-                    Err(e) => return Err(e.to_string()),
-                }
-            } else if exited.is_none() {
-                exited = Some(self.launch()?);
-            } else if exited.as_ref().is_some_and(|done| done.get()) {
-                return Err(t("The desktop service is unavailable"));
-            }
-            if std::time::Instant::now() >= deadline {
-                return Err(t("The desktop service is unavailable"));
-            }
-            glib::timeout_future(std::time::Duration::from_millis(20)).await;
-        }
+        self.0.open(&payload).await
     }
-
-    fn launch(&self) -> Result<Rc<std::cell::Cell<bool>>, String> {
-        let launcher = crate::platform::native_ui::launcher(gio::SubprocessFlags::NONE);
-        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-        let child = launcher
-            .spawn(&[
-                executable.as_os_str(),
-                std::ffi::OsStr::new("--group-manager"),
-            ])
-            .map_err(|e| e.to_string())?;
-        let exited = Rc::new(std::cell::Cell::new(false));
-        let done = exited.clone();
-        child.wait_async(gio::Cancellable::NONE, move |_| done.set(true));
-        Ok(exited)
-    }
-}
-
-fn endpoint_absent(error: &glib::Error) -> bool {
-    [
-        gio::DBusError::ServiceUnknown,
-        gio::DBusError::NameHasNoOwner,
-        gio::DBusError::UnknownMethod,
-        gio::DBusError::UnknownObject,
-    ]
-    .into_iter()
-    .any(|kind| error.matches(kind))
 }
 
 pub async fn desktop_execute(
@@ -178,7 +99,7 @@ impl State {
     fn new(app: &gtk::Application, connection: &gio::DBusConnection) -> Result<Rc<Self>, String> {
         let pool = Rc::new(TaskPool::new(1, 2).map_err(|e| e.to_string())?);
         let values = config::read().map_err(|e| e.to_string())?;
-        clivuu_core::i18n::initialize(values["language"].as_str());
+        clivuu_core::i18n::initialize(values.get("language").and_then(|v| v.as_str()));
         let config = Configuration::new(values, pool, |e| eprintln!("{e}"))?;
         let windows = GroupWindows::new(app, connection.clone(), config);
         Ok(Rc::new(Self {
@@ -197,7 +118,7 @@ impl State {
         ))
         .map_err(|e| e.to_string())?
         .lookup_interface(INTERFACE)
-        .unwrap();
+        .ok_or_else(|| t("Invalid desktop response"))?;
         let weak = Rc::downgrade(self);
         connection
             .register_object(PATH, &info)

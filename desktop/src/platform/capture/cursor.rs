@@ -2,12 +2,10 @@
 //! Wayland desktop whose pin surfaces happen to use XWayland.
 use crate::infrastructure::tasks::{TaskError, TaskPool};
 use clivuu_core::{annotation::Bounds, i18n::t, image::RgbaImage, image_ops, protocol::Rect};
-use gtk::{gdk, gio, prelude::*};
+use gtk::{gdk, gio};
 
 pub fn real_x11(display: &gdk::Display) -> bool {
-    display.type_().name() == "GdkX11Display"
-        && std::env::var_os("WAYLAND_DISPLAY").is_none()
-        && std::env::var("XDG_SESSION_TYPE").as_deref() != Ok("wayland")
+    crate::platform::env::is_real_x11(display)
 }
 use std::sync::Arc;
 

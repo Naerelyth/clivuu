@@ -232,7 +232,7 @@ async fn probe() {
     let focus = named(&prefs.window, "pin-gnome-focus")
         .downcast::<adw::SwitchRow>()
         .unwrap();
-    let gnome = clivuu_desktop::platform::display::is_gnome();
+    let gnome = clivuu_desktop::platform::env::capabilities().supports_pin_focus_toggle;
     check(
         "GNOME focus switch stays visible and is enabled only on GNOME",
         focus.is_visible() && focus.is_sensitive() == gnome,

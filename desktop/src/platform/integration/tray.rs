@@ -166,7 +166,11 @@ impl Tray {
         connection: &gio::DBusConnection,
         invoke: impl Fn(Value) + 'static,
     ) -> Result<Rc<Self>, String> {
-        Self::new_with_gnome(connection, crate::platform::display::is_gnome(), invoke)
+        Self::new_with_gnome(
+            connection,
+            crate::platform::env::profile().is_gnome(),
+            invoke,
+        )
     }
     fn new_with_gnome(
         connection: &gio::DBusConnection,

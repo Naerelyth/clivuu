@@ -160,7 +160,7 @@ impl Preferences {
             "Allow pins to take keyboard focus",
             "When disabled, clicking pins preserves Dash-to-Panel and Dash-to-Dock smart hiding, but pins cannot receive keyboard input and activation is limited",
         );
-        if !crate::platform::display::is_gnome() {
+        if !crate::platform::env::capabilities().supports_pin_focus_toggle {
             focus_row.set_sensitive(false);
             self.text(
                 &focus_row,

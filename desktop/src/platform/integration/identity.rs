@@ -49,7 +49,7 @@ pub fn configure(window: &impl IsA<gtk::Window>) {
     let id = CString::new(desktop_id().unwrap_or_else(|| APPLICATION_ID.into()))
         .expect("desktop file ID");
     let display = gtk::prelude::WidgetExt::display(window);
-    if display.type_().name() == "GdkX11Display" {
+    if crate::platform::env::is_gdk_x11(&display) {
         // SAFETY: loaded GTK's X11 API, exact header signature, concrete
         // display verified. Set before this window's surface is realized.
         unsafe {

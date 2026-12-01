@@ -220,7 +220,7 @@ pub async fn run(
     let token = &scope.token;
     let mut rect = initial;
     let mut document_rect = initial;
-    let fallback_outputs = if crate::platform::display::is_gnome() {
+    let fallback_outputs = if crate::platform::env::capabilities().uses_mutter_screencast {
         Vec::new()
     } else {
         crate::platform::surfaces::capture::gdk_outputs(display)
@@ -1132,7 +1132,7 @@ pub async fn run(
     result
 }
 pub async fn has_mutter(connection: &gio::DBusConnection) -> bool {
-    if !crate::platform::display::is_gnome() {
+    if !crate::platform::env::capabilities().uses_mutter_screencast {
         return false;
     }
     connection
