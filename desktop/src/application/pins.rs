@@ -1033,12 +1033,11 @@ impl Pins {
     }
     fn ensure_editor(self: &Rc<Self>, id: u64) -> Result<(), String> {
         self.ensure_hosts()?;
-        let rect = self
-            .board
-            .borrow()
-            .get(id)
-            .ok_or_else(|| t("Invalid saved pin data"))?
-            .rect();
+        let (rect, base_width) = {
+            let board = self.board.borrow();
+            let pin = board.get(id).ok_or_else(|| t("Invalid saved pin data"))?;
+            (pin.rect(), pin.width)
+        };
         let mut data = self.data.borrow_mut();
         let d = data
             .get_mut(&id)
@@ -1047,10 +1046,20 @@ impl Pins {
         let hosts = hosts.as_ref().unwrap();
         if d.editor.is_none() {
             let context = hosts.surfaces[0].root.pango_context();
-            let model = EditorController::new(ImageMapping {
-                display: rect,
-                document: d.image.dimensions().map(|v| v as f64),
-            })
+            let doc_size = d.image.dimensions().map(|v| v as f64);
+            let base_stroke_scale = if base_width.is_finite() && base_width > 0. && doc_size[0] > 0.
+            {
+                doc_size[0] / base_width
+            } else {
+                1.
+            };
+            let model = EditorController::new_with_stroke_scale(
+                ImageMapping {
+                    display: rect,
+                    document: doc_size,
+                },
+                base_stroke_scale,
+            )
             .with_text_measurer(move |m, u| editor::render::text_metrics(&context, m, u));
             let doc = EditorDocument::new(model);
             doc.set_shared_source(d.image.pixels.clone(), self.pool.clone());

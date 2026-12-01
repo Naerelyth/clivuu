@@ -389,22 +389,24 @@ impl InlineText {
         };
         let mut mark = mark.clone();
         drop(c);
-        let text = self.0.preedit.borrow();
-        let size = if text.is_empty() {
-            None
-        } else {
-            let b = self.0.view.buffer();
-            let offset = b.iter_at_mark(&b.get_insert()).offset() as usize;
-            let value = mark.text.take().unwrap_or_default();
-            mark.text = Some(
-                value
-                    .chars()
-                    .take(offset)
-                    .chain(text.chars())
-                    .chain(value.chars().skip(offset))
-                    .collect(),
-            );
-            Some(text_metrics(&self.0.view.pango_context(), &mark, 1.))
+        let size = {
+            let text = self.0.preedit.borrow();
+            if text.is_empty() {
+                None
+            } else {
+                let b = self.0.view.buffer();
+                let offset = b.iter_at_mark(&b.get_insert()).offset() as usize;
+                let value = mark.text.take().unwrap_or_default();
+                mark.text = Some(
+                    value
+                        .chars()
+                        .take(offset)
+                        .chain(text.chars())
+                        .chain(value.chars().skip(offset))
+                        .collect(),
+                );
+                Some(text_metrics(&self.0.view.pango_context(), &mark, 1.))
+            }
         };
         scene.dispatch(Action::Preedit(size));
     }

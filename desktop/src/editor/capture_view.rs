@@ -553,7 +553,13 @@ impl CaptureDocument {
     pub fn set_theme(&self, theme: &Theme) {
         self.dark.set(theme.is_dark());
         self.style.borrow_mut().accent = theme.decoration_style().accent;
-        for view in self.views.borrow().iter().filter_map(Weak::upgrade) {
+        let views: Vec<_> = self
+            .views
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for view in views {
             view.editor.set_theme(theme);
         }
         self.refresh();
@@ -562,7 +568,13 @@ impl CaptureDocument {
         self.views
             .borrow_mut()
             .retain(|view| view.strong_count() > 0);
-        for view in self.views.borrow().iter().filter_map(Weak::upgrade) {
+        let views: Vec<_> = self
+            .views
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for view in views {
             view.sync();
         }
     }
@@ -598,7 +610,24 @@ impl CaptureDocument {
                 }
                 let model = self.editor.borrow();
                 let mapping = model.mapping();
-                if *clicks == 2 && model.tool() == Tool::Select && !self.ocr.borrow().is_active() {
+                let selected = self.selection.borrow().selected;
+                let ocr_active = self.ocr.borrow().is_active();
+                let target = selected
+                    && !ocr_active
+                    && model
+                        .session()
+                        .target(
+                            mapping.point(*point),
+                            model.tool().kind(),
+                            mapping.screen_scale(),
+                        )
+                        .is_some();
+                if *clicks == 2
+                    && selected
+                    && model.tool() == Tool::Select
+                    && !ocr_active
+                    && !target
+                {
                     let text = model
                         .session()
                         .hit_kind(
@@ -613,17 +642,6 @@ impl CaptureDocument {
                         return true;
                     }
                 }
-                let selected = self.selection.borrow().selected;
-                let target = selected
-                    && !self.ocr.borrow().is_active()
-                    && model
-                        .session()
-                        .target(
-                            mapping.point(*point),
-                            model.tool().kind(),
-                            mapping.screen_scale(),
-                        )
-                        .is_some();
                 let annotate = selected && model.tool().kind().is_some();
                 drop(model);
                 if target || annotate {
@@ -670,7 +688,20 @@ impl CaptureDocument {
             Input::Hover { point, pressed } => {
                 if !*pressed && self.editor.borrow().is_polyline_drawing() {
                     self.selection.borrow_mut().pointer = Some(*point);
-                    self.refresh();
+                    if self.alt.get() != 0 {
+                        let views: Vec<_> = self
+                            .views
+                            .borrow()
+                            .iter()
+                            .filter_map(Weak::upgrade)
+                            .collect();
+                        for view in views {
+                            view.position_lens();
+                            if view.lens.is_visible() {
+                                view.lens.queue_draw();
+                            }
+                        }
+                    }
                     return false;
                 }
                 if *pressed {
@@ -688,6 +719,11 @@ impl CaptureDocument {
                         // GestureDrag::drag_update dispatches Input::Move on this
                         // same motion event; avoid running a stale pre-move sync.
                         return true;
+                    }
+                    if self.editor.borrow().has_active_gesture() {
+                        // GestureDrag::drag_update drives annotation drags directly;
+                        // skip redundant selection hit-test and full backdrop refreshes.
+                        return false;
                     }
                 } else {
                     self.selection.borrow_mut().motion(*point);
@@ -830,9 +866,15 @@ impl CaptureDocument {
                         gdk::Key::t => self.pin(),
                         gdk::Key::a => {
                             let mut selection = self.selection.borrow_mut();
-                            let screen = selection.outputs[selection
+                            let raw = selection.outputs[selection
                                 .output_at(selection.pointer.unwrap_or(selection.rect.center()))]
                             .rect;
+                            let clamped = intersect(raw, selection.limit);
+                            let screen = if clamped.width > 0. && clamped.height > 0. {
+                                clamped
+                            } else {
+                                selection.limit
+                            };
                             selection.rect = if selection.selected && selection.rect == screen {
                                 selection.limit
                             } else {
@@ -939,6 +981,7 @@ struct View {
     viewport: Bounds,
     root_cursor: Cell<&'static str>,
     pointer_over_ui: Cell<bool>,
+    gesture_active: Cell<bool>,
     motion: RefCell<Option<gtk::EventController>>,
 }
 impl Drop for View {
@@ -1208,15 +1251,13 @@ impl CaptureView {
             &ocr_canvas,
             Some((viewport.width.ceil() as i32, viewport.height.ceil() as i32)),
         );
-        // Ensure toolbar/subbar/ocr_bar stay stacked above `ocr_canvas`.
-        for panel in [
-            editor.hint().upcast_ref::<gtk::Widget>(),
-            editor.toolbar().widget().upcast_ref(),
-            editor.options().widget().upcast_ref(),
-            editor.ocr_bar().widget().upcast_ref(),
-        ] {
-            panel.insert_after(root, Some(&ocr_canvas));
-        }
+        // Keep backdrop -> scene -> ocr_canvas below hint/toolbar/subbar/ocr_bar
+        // in both Viewport's paint list and GTK's sibling picking order.
+        root.order_background(&[
+            backdrop.clone().upcast(),
+            editor.scene().clone().upcast(),
+            ocr_canvas.clone().upcast(),
+        ]);
         let context = root.pango_context();
         let weak = Rc::downgrade(&document);
         let lens = Canvas::new(move |s| {
@@ -1246,6 +1287,7 @@ impl CaptureView {
             viewport,
             root_cursor: Cell::new(""),
             pointer_over_ui: Cell::new(false),
+            gesture_active: Cell::new(false),
             motion: RefCell::new(None),
         }));
         {
@@ -1304,9 +1346,18 @@ impl CaptureView {
                 .is_some_and(|view| view.document.input(view.editor.scene(), input))
         });
         let weak = Rc::downgrade(&view.0);
-        view.0.editor.scene().connect_changed(move |_| {
+        view.0.editor.scene().connect_changed(move |effect| {
             if let Some(view) = weak.upgrade() {
-                view.sync();
+                let active = view.document.editor.borrow().has_active_gesture();
+                let transitioned = view.gesture_active.replace(active) != active;
+                if effect != super::Effect::Preview || transitioned {
+                    view.sync();
+                } else if view.lens.is_visible() || view.document.alt.get() != 0 {
+                    view.position_lens();
+                    if view.lens.is_visible() {
+                        view.lens.queue_draw();
+                    }
+                }
             }
         });
         document.refresh();

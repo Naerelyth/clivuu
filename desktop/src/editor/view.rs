@@ -81,6 +81,7 @@ struct Inner {
     last_hint: Cell<Option<HintCache>>,
     scene_size: Cell<Option<[f64; 2]>>,
     dirty_controls: Cell<bool>,
+    preview_layout_key: Cell<Option<(Option<clivuu_core::annotation::Kind>, bool)>>,
     toolbar_width: Cell<i32>,
     options_width: Cell<i32>,
     last_bar_state: Cell<Option<(bool, bool, i32, i18n::Language)>>,
@@ -94,7 +95,7 @@ struct Inner {
     layout: Cell<Option<Panels>>,
     options_bounds: Cell<Option<Bounds>>,
     ocr_bounds: Cell<Option<Bounds>>,
-    changed: RefCell<Vec<Box<dyn Fn()>>>,
+    changed: RefCell<Vec<Rc<dyn Fn()>>>,
     pin: bool,
     mapped: RefCell<Option<glib::SignalHandlerId>>,
 }
@@ -140,6 +141,7 @@ impl EditorView {
     ) -> Self {
         let rect = document.borrow().mapping().display;
         let scene = Scene::new(document, texture);
+        scene.set_external_keyboard(true);
         root.put(&scene, rect.x - origin[0], rect.y - origin[1]);
         let inline = InlineText::new(&scene, root);
         inline.set_surface_origin(origin);
@@ -242,6 +244,7 @@ impl EditorView {
             last_hint: Cell::new(None),
             scene_size: Cell::new(None),
             dirty_controls: Cell::new(true),
+            preview_layout_key: Cell::new(None),
             toolbar_width: Cell::new(0),
             options_width: Cell::new(0),
             last_bar_state: Cell::new(None),
@@ -289,12 +292,33 @@ impl EditorView {
         }
         let weak = Rc::downgrade(&this.0);
         this.0.scene.connect_changed(move |effect| {
-            if effect != Effect::None
-                && let Some(inner) = weak.upgrade()
-            {
-                inner.dirty_controls.set(true);
-                Self(inner).queue_layout();
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            if effect == Effect::None {
+                return;
             }
+            if effect == Effect::Preview {
+                let doc = inner.scene.controller();
+                let c = doc.borrow();
+                let m = c.mapping();
+                let size = [m.display.width, m.display.height];
+                let layout_key = (c.appearance().map(|a| a.kind), c.is_polyline_drawing());
+                let size_changed = inner.scene_size.get() != Some(size);
+                let key_changed =
+                    inner.preview_layout_key.replace(Some(layout_key)) != Some(layout_key);
+                drop(c);
+                if !size_changed && !key_changed {
+                    return;
+                }
+                if key_changed {
+                    inner.dirty_controls.set(true);
+                }
+                Self(inner).queue_layout();
+                return;
+            }
+            inner.dirty_controls.set(true);
+            Self(inner).queue_layout();
         });
         let weak = Rc::downgrade(&this.0);
         let mapped = root.connect_map(move |root| {
@@ -308,7 +332,8 @@ impl EditorView {
         let weak = Rc::downgrade(&this.0);
         this.0.popups.connect_changed(move || {
             if let Some(inner) = weak.upgrade() {
-                for f in inner.changed.borrow().iter() {
+                let callbacks: Vec<_> = inner.changed.borrow().iter().cloned().collect();
+                for f in callbacks {
                     f();
                 }
             }
@@ -377,9 +402,13 @@ impl EditorView {
             .filter(|_| self.0.scene.is_visible() && self.0.scene.can_target())
         {
             for h in mark.handles(1., mapping.screen_scale()) {
+                let sy = if mapping.document[1].is_finite() && mapping.document[1] > 0. {
+                    mapping.display.height / mapping.document[1]
+                } else {
+                    1.
+                };
                 let x = mapping.display.x + h.point[0] * mapping.screen_scale();
-                let y =
-                    mapping.display.y + h.point[1] * mapping.display.height / mapping.document[1];
+                let y = mapping.display.y + h.point[1] * sy;
                 rects.push(Bounds {
                     x: x - 9.,
                     y: y - 9.,
@@ -491,7 +520,7 @@ impl EditorView {
         self.queue_layout();
     }
     pub fn connect_layout_changed(&self, callback: impl Fn() + 'static) {
-        self.0.changed.borrow_mut().push(Box::new(callback));
+        self.0.changed.borrow_mut().push(Rc::new(callback));
     }
     pub fn set_defer_layout(&self, defer: bool) {
         self.0.defer_layout.set(defer);
@@ -615,10 +644,22 @@ impl EditorView {
                 None
             }
         };
-        let pixels = self.0.capture_pixels.get().unwrap_or([
-            (rect.width * m.document[0] / m.display.width).round() as u32,
-            (rect.height * m.document[1] / m.display.height).round() as u32,
-        ]);
+        let pixels = self.0.capture_pixels.get().unwrap_or_else(|| {
+            let sx = if m.display.width.is_finite() && m.display.width > 0. {
+                m.document[0] / m.display.width
+            } else {
+                1.
+            };
+            let sy = if m.display.height.is_finite() && m.display.height > 0. {
+                m.document[1] / m.display.height
+            } else {
+                1.
+            };
+            [
+                (rect.width * sx).round().max(0.) as u32,
+                (rect.height * sy).round().max(0.) as u32,
+            ]
+        });
         let (hw, hh) = match self.0.last_hint.get() {
             Some((cached_px, cached_lang, cw, ch))
                 if cached_px == pixels && cached_lang == lang =>
@@ -710,7 +751,8 @@ impl EditorView {
         });
         self.0.popups.reposition();
         self.0.toolbar.widget().set_visible(visible);
-        for f in self.0.changed.borrow().iter() {
+        let callbacks: Vec<_> = self.0.changed.borrow().iter().cloned().collect();
+        for f in callbacks {
             f();
         }
     }

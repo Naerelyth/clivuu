@@ -40,19 +40,47 @@ pub struct ImageMapping {
 }
 impl ImageMapping {
     pub fn point(self, p: Point) -> Point {
-        [
-            (p[0] - self.display.x) * self.document[0] / self.display.width,
-            (p[1] - self.display.y) * self.document[1] / self.display.height,
-        ]
+        let sx = if self.display.width.is_finite()
+            && self.display.width > 0.
+            && self.document[0].is_finite()
+        {
+            self.document[0] / self.display.width
+        } else {
+            0.
+        };
+        let sy = if self.display.height.is_finite()
+            && self.display.height > 0.
+            && self.document[1].is_finite()
+        {
+            self.document[1] / self.display.height
+        } else {
+            0.
+        };
+        [(p[0] - self.display.x) * sx, (p[1] - self.display.y) * sy]
     }
     pub fn screen_scale(self) -> f64 {
-        self.display.width / self.document[0]
+        if self.display.width.is_finite()
+            && self.display.width > 0.
+            && self.document[0].is_finite()
+            && self.document[0] > 0.
+        {
+            self.display.width / self.document[0]
+        } else {
+            1.
+        }
     }
     fn clamp(self, p: Point) -> Point {
-        [
-            p[0].clamp(0., self.document[0]),
-            p[1].clamp(0., self.document[1]),
-        ]
+        let max_x = if self.document[0].is_finite() {
+            self.document[0].max(0.)
+        } else {
+            0.
+        };
+        let max_y = if self.document[1].is_finite() {
+            self.document[1].max(0.)
+        } else {
+            0.
+        };
+        [p[0].clamp(0., max_x), p[1].clamp(0., max_y)]
     }
 }
 #[derive(Clone, Debug)]
@@ -159,8 +187,16 @@ pub struct EditorController {
 }
 impl EditorController {
     pub fn new(mapping: ImageMapping) -> Self {
+        Self::new_with_stroke_scale(mapping, 1. / mapping.screen_scale())
+    }
+    pub fn new_with_stroke_scale(mapping: ImageMapping, stroke_scale: f64) -> Self {
+        let scale = if stroke_scale.is_finite() && stroke_scale > 0. {
+            stroke_scale
+        } else {
+            1.
+        };
         Self {
-            session: EditorSession::new(1., 1. / mapping.screen_scale()),
+            session: EditorSession::new(1., scale),
             tool: Tool::Select,
             mapping,
             drawing: None,
@@ -204,8 +240,16 @@ impl EditorController {
     pub fn display_crop(&self) -> Bounds {
         let r = self.active_crop();
         let m = self.mapping;
-        let sx = m.display.width / m.document[0];
-        let sy = m.display.height / m.document[1];
+        let sx = m.screen_scale();
+        let sy = if m.display.height.is_finite()
+            && m.display.height > 0.
+            && m.document[1].is_finite()
+            && m.document[1] > 0.
+        {
+            m.display.height / m.document[1]
+        } else {
+            1.
+        };
         Bounds {
             x: m.display.x + r.x * sx,
             y: m.display.y + r.y * sy,
@@ -1317,5 +1361,34 @@ mod tests {
                 height: 240.,
             })
         );
+    }
+
+    #[test]
+    fn degenerate_mapping_is_finite_and_stroke_scale_decouples_from_zoom() {
+        let degenerate = ImageMapping {
+            display: Bounds {
+                x: 10.,
+                y: 20.,
+                width: 0.,
+                height: -5.,
+            },
+            document: [0., f64::NAN],
+        };
+        assert_eq!(degenerate.point([50., 60.]), [0., 0.]);
+        assert_eq!(degenerate.screen_scale(), 1.);
+        let c = EditorController::new_with_stroke_scale(
+            ImageMapping {
+                display: Bounds {
+                    x: 0.,
+                    y: 0.,
+                    width: 100.,
+                    height: 100.,
+                },
+                document: [400., 400.],
+            },
+            2.,
+        );
+        // Temporary 0.5x zoom on a 2x HiDPI image keeps the 100% backing density (2.0), not 4.0.
+        assert_eq!(c.session().stroke_scale(), 2.);
     }
 }

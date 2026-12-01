@@ -55,7 +55,7 @@ struct Inner {
     pool: RefCell<Option<Rc<TaskPool>>>,
     generation: Cell<u64>,
     queued: Cell<bool>,
-    changed: RefCell<Option<Box<dyn Fn()>>>,
+    changed: RefCell<Option<Rc<dyn Fn()>>>,
 }
 #[derive(Clone, Default)]
 pub struct Mosaics(Rc<Inner>);
@@ -139,7 +139,7 @@ impl Mosaics {
             ..MosaicTextures::default()
         });
         self.0.pool.replace(Some(pool));
-        self.0.changed.replace(Some(Box::new(changed)));
+        self.0.changed.replace(Some(Rc::new(changed)));
         self.publish();
         self.schedule();
     }
@@ -193,7 +193,8 @@ impl Mosaics {
         self.schedule();
     }
     fn publish(&self) {
-        if let Some(callback) = self.0.changed.borrow().as_ref() {
+        let callback = self.0.changed.borrow().clone();
+        if let Some(callback) = callback {
             callback();
         }
     }

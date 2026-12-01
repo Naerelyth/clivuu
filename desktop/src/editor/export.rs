@@ -255,8 +255,10 @@ async fn frame_filtered(
                 } else if a == 0 {
                     p.copy_from_slice(&[0, 0, 0, 0]);
                 } else {
-                    let channel = |shift| ((((argb >> shift) & 255u32) * 255 + a / 2) / a) as u8;
-                    p.copy_from_slice(&[channel(16u32), channel(8u32), channel(0u32), a as u8]);
+                    let channel = |shift: u32| {
+                        ((((argb >> shift) & 255u32) * 255 + a / 2) / a).min(255) as u8
+                    };
+                    p.copy_from_slice(&[channel(16), channel(8), channel(0), a as u8]);
                 }
             }
             token.check()?;

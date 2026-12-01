@@ -18,7 +18,7 @@ struct Inner {
     root: glib::WeakRef<super::viewport::Viewport>,
     open: RefCell<Option<Open>>,
     viewport: Cell<Option<Bounds>>,
-    changed: RefCell<Vec<Box<dyn Fn()>>>,
+    changed: RefCell<Vec<Rc<dyn Fn()>>>,
     controllers: RefCell<Vec<gtk::EventController>>,
     unmap: RefCell<Option<glib::SignalHandlerId>>,
 }
@@ -163,10 +163,11 @@ impl PopupLayer {
         self.0.open.borrow().is_some()
     }
     pub fn connect_changed(&self, callback: impl Fn() + 'static) {
-        self.0.changed.borrow_mut().push(Box::new(callback));
+        self.0.changed.borrow_mut().push(Rc::new(callback));
     }
     fn changed(&self) {
-        for f in self.0.changed.borrow().iter() {
+        let callbacks: Vec<_> = self.0.changed.borrow().iter().cloned().collect();
+        for f in callbacks {
             f();
         }
     }

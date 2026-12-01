@@ -88,7 +88,13 @@ impl EditorDocument {
             || prev.display.height != mapping.display.height
             || prev.document != mapping.document;
         self.model.borrow_mut().set_mapping(mapping);
-        for view in self.views.borrow().iter().filter_map(|v| v.upgrade()) {
+        let views: Vec<_> = self
+            .views
+            .borrow()
+            .iter()
+            .filter_map(glib::WeakRef::upgrade)
+            .collect();
+        for view in views {
             if resized {
                 view.queue_resize();
                 view.notify_changed(Effect::Preview);
@@ -119,12 +125,13 @@ impl EditorDocument {
         let weak = Rc::downgrade(self);
         self.mosaics.set_shared_source(image, pool, move || {
             if let Some(document) = weak.upgrade() {
-                for scene in document
+                let views: Vec<_> = document
                     .views
                     .borrow()
                     .iter()
                     .filter_map(glib::WeakRef::upgrade)
-                {
+                    .collect();
+                for scene in views {
                     scene.imp().nodes.borrow_mut().invalidate_mosaics();
                     scene.imp().baked_annotations.take();
                     scene.queue_draw();
@@ -161,7 +168,7 @@ impl EditorDocument {
         );
     }
 }
-type Changed = Box<dyn Fn(Effect)>;
+type Changed = Rc<dyn Fn(Effect)>;
 /// Selection geometry is capture-specific; annotation input below remains
 /// exactly the same for capture and pin views. Returning true consumes input.
 pub enum Input {
@@ -236,7 +243,7 @@ mod imp {
         pub sequence_cursor:
             RefCell<Option<(clivuu_core::annotation::Style, gtk::gsk::RenderNode)>>,
         pub changed: RefCell<Vec<Changed>>,
-        pub text_focus: RefCell<Vec<Box<dyn Fn()>>>,
+        pub text_focus: RefCell<Vec<Rc<dyn Fn()>>>,
         pub pressed: Cell<bool>,
         pub held_shifts: Cell<u8>,
         pub decoration: RefCell<DecorationStyle>,
@@ -244,6 +251,7 @@ mod imp {
         pub hide_source: Cell<bool>,
         pub nearest_source: Cell<bool>,
         pub hide_decorations: Cell<bool>,
+        pub external_keyboard: Cell<bool>,
         pub capture_overlay: RefCell<Option<CaptureOverlay>>,
     }
     #[glib::object_subclass]
@@ -491,6 +499,9 @@ impl Scene {
     pub fn source_texture(&self) -> Option<gdk::Texture> {
         self.imp().texture.borrow().clone()
     }
+    pub fn set_external_keyboard(&self, external: bool) {
+        self.imp().external_keyboard.set(external);
+    }
     pub fn set_input_route(&self, route: impl Fn(&Input) -> bool + 'static) {
         self.imp().route.replace(Some(Rc::new(route)));
     }
@@ -546,18 +557,20 @@ impl Scene {
             self.refresh_cursor();
         }
         self.queue_draw();
-        for changed in self.imp().changed.borrow().iter() {
+        let callbacks: Vec<_> = self.imp().changed.borrow().iter().cloned().collect();
+        for changed in callbacks {
             changed(effect);
         }
     }
     pub fn connect_changed(&self, changed: impl Fn(Effect) + 'static) {
-        self.imp().changed.borrow_mut().push(Box::new(changed));
+        self.imp().changed.borrow_mut().push(Rc::new(changed));
     }
     pub fn connect_text_focus(&self, callback: impl Fn() + 'static) {
-        self.imp().text_focus.borrow_mut().push(Box::new(callback));
+        self.imp().text_focus.borrow_mut().push(Rc::new(callback));
     }
     pub fn focus_text_input(&self) {
-        for f in self.imp().text_focus.borrow().iter() {
+        let callbacks: Vec<_> = self.imp().text_focus.borrow().iter().cloned().collect();
+        for f in callbacks {
             f();
         }
     }
@@ -723,12 +736,17 @@ impl Scene {
         let weak = self.downgrade();
         keys.connect_key_pressed(move |_, key, _, state| {
             weak.upgrade().map_or(glib::Propagation::Proceed, |scene| {
+                if scene.imp().external_keyboard.get() {
+                    return glib::Propagation::Proceed;
+                }
                 scene.key_pressed(key, state)
             })
         });
         let weak = self.downgrade();
         keys.connect_key_released(move |_, key, _, _| {
-            if let Some(scene) = weak.upgrade() {
+            if let Some(scene) = weak.upgrade()
+                && !scene.imp().external_keyboard.get()
+            {
                 scene.key_released(key);
             }
         });

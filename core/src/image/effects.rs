@@ -231,7 +231,8 @@ impl Tile {
                     // conversion of BEST-filter overshoot at alpha edges.
                     (((argb >> shift) & 255) * 255 + a / 2)
                         .checked_div(a)
-                        .unwrap_or(0) as u8
+                        .unwrap_or(0)
+                        .min(255) as u8
                 };
                 [c(16), c(8), c(0), a as u8]
             })

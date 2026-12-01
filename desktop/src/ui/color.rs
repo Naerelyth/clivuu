@@ -25,7 +25,7 @@ struct Inner {
     widget: gtk::Box,
     draft: RefCell<ColorDraft>,
     syncing: Cell<bool>,
-    editing_html: Cell<bool>,
+    editing_field: Cell<Option<u8>>,
     fields: Vec<gtk::SpinButton>,
     spin_capsules: Vec<gtk::Box>,
     html: gtk::Entry,
@@ -412,7 +412,7 @@ impl ColorPanel {
             widget,
             draft: RefCell::new(initial),
             syncing: Cell::new(false),
-            editing_html: Cell::new(false),
+            editing_field: Cell::new(None),
             fields,
             spin_capsules,
             html,
@@ -666,7 +666,9 @@ impl ColorPanel {
                             d.alpha = s.value() as u8;
                         }
                     }
+                    this.0.editing_field.set(Some(index as u8));
                     this.sync();
+                    this.0.editing_field.set(None);
                 }
             });
         }
@@ -681,12 +683,19 @@ impl ColorPanel {
             }
             this.clear_invalid();
             let text = entry.text();
-            let alpha = this.0.draft.borrow().alpha;
-            if let Some(parsed) = ColorDraft::parse(text.trim(), alpha) {
+            let alpha = if this.0.alpha_enabled {
+                this.0.draft.borrow().alpha
+            } else {
+                255
+            };
+            if let Some(mut parsed) = ColorDraft::parse(text.trim(), alpha) {
+                if !this.0.alpha_enabled {
+                    parsed.alpha = 255;
+                }
                 *this.0.draft.borrow_mut() = parsed;
-                this.0.editing_html.set(true);
+                this.0.editing_field.set(Some(7));
                 this.sync();
-                this.0.editing_html.set(false);
+                this.0.editing_field.set(None);
             }
         });
         let weak = Rc::downgrade(&this.0);
@@ -770,7 +779,7 @@ impl ColorPanel {
         self.refresh_locale();
         self.dismiss();
         self.0.draft.replace(draft);
-        self.0.editing_html.set(false);
+        self.0.editing_field.set(None);
         self.0.syncing.set(true);
         self.0.html.set_text(&self.0.draft.borrow().color());
         self.0.syncing.set(false);
@@ -797,8 +806,9 @@ impl ColorPanel {
             self.0.draft.borrow_mut().alpha = 255;
         }
         let d = self.0.draft.borrow();
+        let editing = self.0.editing_field.get();
         for (i, s) in self.0.fields.iter().enumerate() {
-            if !s.has_focus() {
+            if editing != Some(i as u8) {
                 s.set_value(if i < 3 {
                     d.hsv[i].round()
                 } else if i < 6 {
@@ -808,7 +818,7 @@ impl ColorPanel {
                 });
             }
         }
-        if !self.0.editing_html.get() && !self.0.html.has_focus() {
+        if editing != Some(7) {
             self.0.html.set_text(&d.color());
         }
         drop(d);
@@ -849,12 +859,19 @@ impl ColorPanel {
             s.update();
         }
         let text = self.0.html.text();
-        let alpha = self.0.draft.borrow().alpha;
-        let Some(c) = ColorDraft::parse(text.trim(), alpha) else {
+        let alpha = if self.0.alpha_enabled {
+            self.0.draft.borrow().alpha
+        } else {
+            255
+        };
+        let Some(mut c) = ColorDraft::parse(text.trim(), alpha) else {
             self.0.html_capsule.add_css_class("clivuu-field-invalid");
             self.invalid();
             return false;
         };
+        if !self.0.alpha_enabled {
+            c.alpha = 255;
+        }
         *self.0.draft.borrow_mut() = c;
         true
     }
