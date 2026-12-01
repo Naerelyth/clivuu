@@ -5,10 +5,13 @@ use crate::{
     i18n::{t, tf},
     image::RgbaImage,
 };
-use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::{
+    ffi::{CStr, CString, c_char, c_int, c_void},
+    sync::atomic::{AtomicU8, Ordering},
+};
 
 use super::{
-    layout::{advance, is_cjk_no_space, modelled_boundaries},
+    layout::{advance, bidi, is_cjk_no_space, modelled_boundaries},
     model::{OcrDocument, OcrEngineUsed, OcrLine, RectF},
 };
 
@@ -63,8 +66,26 @@ fn open_library() -> Option<Library> {
     None
 }
 
+static TESSERACT_AVAILABLE: AtomicU8 = AtomicU8::new(0);
+
+/// Probe `libtesseract` once and cache the result so UI refreshes never call
+/// `dlopen`/`dlclose` repeatedly on the GTK main thread.
 pub fn is_available() -> bool {
-    open_library().is_some()
+    if std::env::var_os("CLIVUU_DISABLE_TESSERACT").is_some() {
+        return false;
+    }
+    match TESSERACT_AVAILABLE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => refresh_availability(),
+    }
+}
+
+/// Re-probe `libtesseract` on demand (e.g. when the user clicks Rescan).
+pub fn refresh_availability() -> bool {
+    let available = open_library().is_some();
+    TESSERACT_AVAILABLE.store(if available { 2 } else { 1 }, Ordering::Relaxed);
+    available
 }
 
 /// Curated Tesseract ISO 639-2 language codes and their localization message keys.
@@ -171,27 +192,6 @@ pub fn installed_languages() -> Vec<String> {
         rank_a.cmp(&rank_b).then_with(|| a.cmp(b))
     });
     found
-}
-
-/// Suggest a copyable package-manager command for installing a missing Tesseract `traineddata` pack.
-pub fn distro_install_hint(code: &str) -> String {
-    let os_release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
-    let lower = os_release.to_ascii_lowercase();
-    if lower.contains("fedora") || lower.contains("rhel") || lower.contains("centos") {
-        format!("sudo dnf install tesseract-langpack-{code}")
-    } else if lower.contains("debian")
-        || lower.contains("ubuntu")
-        || lower.contains("linuxmint")
-        || lower.contains("pop")
-    {
-        format!("sudo apt install tesseract-ocr-{}", code.replace('_', "-"))
-    } else if lower.contains("arch") || lower.contains("manjaro") || lower.contains("endeavouros") {
-        format!("sudo pacman -S tesseract-data-{code}")
-    } else if lower.contains("opensuse") || lower.contains("suse") {
-        format!("sudo zypper install tesseract-ocr-traineddata-{code}")
-    } else {
-        format!("tesseract-langpack-{code} ({code}.traineddata)")
-    }
 }
 
 pub fn validate_languages(languages: &str) -> Result<CString> {
@@ -441,6 +441,16 @@ fn build_line_from_words(group: &[TsvWord]) -> Option<OcrLine> {
     if group.is_empty() {
         return None;
     }
+    let has_rtl = group.iter().any(|w| bidi::is_rtl(&w.text));
+    // Tesseract emits RTL lines in logical reading order (right-to-left boxes).
+    // Normalize every OcrLine to visual left-to-right order so `char_x` matches
+    // screen geometry monotonically and `OcrSelection`'s `bidi::to_logical`
+    // recovers exact logical text for both full-line and partial drag copies.
+    let mut ordered_indices: Vec<usize> = (0..group.len()).collect();
+    if has_rtl {
+        ordered_indices.sort_by(|&a, &b| group[a].left.total_cmp(&group[b].left));
+    }
+
     let mut min_l = f32::MAX;
     let mut min_t = f32::MAX;
     let mut max_r = f32::MIN;
@@ -448,7 +458,13 @@ fn build_line_from_words(group: &[TsvWord]) -> Option<OcrLine> {
     let mut text = String::new();
     let mut char_x = Vec::new();
 
-    for (idx, w) in group.iter().enumerate() {
+    for (idx, &wi) in ordered_indices.iter().enumerate() {
+        let w = &group[wi];
+        let visual_word = if has_rtl && bidi::is_rtl(&w.text) {
+            bidi::to_logical(&w.text)
+        } else {
+            w.text.clone()
+        };
         min_l = min_l.min(w.left);
         min_t = min_t.min(w.top);
         max_r = max_r.max(w.right);
@@ -456,7 +472,7 @@ fn build_line_from_words(group: &[TsvWord]) -> Option<OcrLine> {
 
         if idx > 0 {
             let prev_last = text.chars().next_back();
-            let next_first = w.text.chars().next();
+            let next_first = visual_word.chars().next();
             let omit_space = match (prev_last, next_first) {
                 (Some(a), Some(b)) => is_cjk_no_space(a) && is_cjk_no_space(b),
                 _ => false,
@@ -469,7 +485,7 @@ fn build_line_from_words(group: &[TsvWord]) -> Option<OcrLine> {
             }
         }
 
-        let widths: Vec<f32> = w.text.chars().map(advance).collect();
+        let widths: Vec<f32> = visual_word.chars().map(advance).collect();
         let word_xs = modelled_boundaries(w.left, w.right.max(w.left), &widths);
         if char_x.is_empty() {
             char_x.extend_from_slice(&word_xs);
@@ -479,7 +495,7 @@ fn build_line_from_words(group: &[TsvWord]) -> Option<OcrLine> {
                 char_x.push(x.max(prev));
             }
         }
-        text.push_str(&w.text);
+        text.push_str(&visual_word);
     }
 
     let bounds = RectF::from_ltrb(min_l, min_t, max_r, max_b)?;
@@ -517,6 +533,11 @@ fn fallback_lines_from_text(text: &str, width: u32, height: u32) -> Vec<OcrLine>
         .enumerate()
         .filter_map(|(i, raw)| {
             let cleaned = strip_cjk_spaces(raw);
+            let cleaned = if bidi::is_rtl(&cleaned) {
+                bidi::to_logical(&cleaned)
+            } else {
+                cleaned
+            };
             let bounds = RectF::from_xywh(
                 0.0,
                 i as f32 * step_h,

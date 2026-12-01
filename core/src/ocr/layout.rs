@@ -382,10 +382,23 @@ pub fn advance(c: char) -> f32 {
         'm' | 'w' | 'M' | 'W' | 'ш' | 'щ' | 'ж' | 'ы' | 'ю' | 'ф' => 1.5,
         'Ш' | 'Щ' | 'Ж' | 'Ы' | 'Ю' | 'Ф' | '—' | '№' => 1.6,
         _ if is_combining_mark(c) => 0.0,
-        _ if c as u32 >= 0x2E80 => 2.0,
+        _ if is_wide_glyph(c) => 2.0,
         _ if c.is_uppercase() => 1.2,
         _ => 1.0,
     }
+}
+
+fn is_wide_glyph(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x2E80..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF01..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FA1F
+    )
 }
 
 pub fn is_combining_mark(c: char) -> bool {
@@ -405,13 +418,13 @@ pub fn is_combining_mark(c: char) -> bool {
     )
 }
 
-/// Whether `c` is a CJK ideograph, Kana, Hangul, or fullwidth CJK punctuation where
-/// Tesseract's inter-token ASCII spaces are spurious.
+/// Whether `c` is a CJK ideograph, Kana, or fullwidth CJK punctuation where
+/// Tesseract's inter-token ASCII spaces are spurious. Korean Hangul uses
+/// semantic word spaces and is intentionally excluded.
 pub fn is_cjk_no_space(c: char) -> bool {
     matches!(
         c as u32,
         0x2E80..=0x9FFF
-            | 0xAC00..=0xD7AF
             | 0xF900..=0xFAFF
             | 0xFE30..=0xFE4F
             | 0xFF01..=0xFF60

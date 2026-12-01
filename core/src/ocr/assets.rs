@@ -334,6 +334,28 @@ pub fn resolve_model_files(preferred_id: &str) -> Option<(&'static ModelSpec, Mo
     ))
 }
 
+/// Read an asset once into memory while verifying exact byte size and SHA-256.
+pub fn read_verified_asset(path: &Path, asset: &Asset) -> Result<Vec<u8>> {
+    let meta = fs::metadata(path).map_err(|_| {
+        tf(
+            "OCR model file is missing: {0}",
+            &[&path.display().to_string()],
+        )
+    })?;
+    if !meta.is_file() || meta.len() != asset.size {
+        return Err(tf("OCR asset size mismatch: {0}", &[asset.file]).into());
+    }
+    let bytes = fs::read(path)?;
+    if bytes.len() as u64 != asset.size {
+        return Err(tf("OCR asset size mismatch: {0}", &[asset.file]).into());
+    }
+    let digest = hex_lower(&Sha256::digest(&bytes));
+    if digest != asset.sha256 {
+        return Err(tf("OCR asset checksum mismatch: {0}", &[asset.file]).into());
+    }
+    Ok(bytes)
+}
+
 pub fn verify_asset(path: &Path, asset: &Asset) -> Result<()> {
     let meta = fs::metadata(path).map_err(|_| {
         tf(
@@ -399,11 +421,46 @@ pub fn find_onnxruntime_library() -> Option<RuntimeSource> {
         return Some(RuntimeSource::EnvOverride(custom));
     }
 
+    // Prefer Clivuu's pinned, user-downloaded runtime over an older system
+    // `libonnxruntime.so` so downloading the compatible runtime never gets shadowed.
+    if let Some(dist) = current_runtime_distribution()
+        && let Ok(root) = runtime_root()
+    {
+        for candidate_dir in [root.join("installed"), root] {
+            let lib = candidate_dir.join(dist.library.file);
+            if (asset_on_disk(&candidate_dir, &dist.library)
+                || asset_on_disk(&candidate_dir, &dist.legacy_library))
+                && asset_on_disk(&candidate_dir, &dist.shared)
+            {
+                return Some(RuntimeSource::Downloaded(lib));
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
     const SYSTEM_CANDIDATES: &[&str] = &[
         "/usr/lib64/libonnxruntime.so.1",
         "/usr/lib/libonnxruntime.so.1",
         "/usr/lib/x86_64-linux-gnu/libonnxruntime.so.1",
+        "/usr/local/lib64/libonnxruntime.so.1",
+        "/usr/local/lib/libonnxruntime.so.1",
+        "/usr/lib64/libonnxruntime.so",
+        "/usr/lib/libonnxruntime.so",
+    ];
+    #[cfg(target_arch = "aarch64")]
+    const SYSTEM_CANDIDATES: &[&str] = &[
+        "/usr/lib64/libonnxruntime.so.1",
+        "/usr/lib/libonnxruntime.so.1",
         "/usr/lib/aarch64-linux-gnu/libonnxruntime.so.1",
+        "/usr/local/lib64/libonnxruntime.so.1",
+        "/usr/local/lib/libonnxruntime.so.1",
+        "/usr/lib64/libonnxruntime.so",
+        "/usr/lib/libonnxruntime.so",
+    ];
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    const SYSTEM_CANDIDATES: &[&str] = &[
+        "/usr/lib64/libonnxruntime.so.1",
+        "/usr/lib/libonnxruntime.so.1",
         "/usr/local/lib64/libonnxruntime.so.1",
         "/usr/local/lib/libonnxruntime.so.1",
         "/usr/lib64/libonnxruntime.so",
@@ -418,17 +475,6 @@ pub fn find_onnxruntime_library() -> Option<RuntimeSource> {
         }
     }
 
-    let dist = current_runtime_distribution()?;
-    let root = runtime_root().ok()?;
-    for candidate_dir in [root.join("installed"), root] {
-        let lib = candidate_dir.join(dist.library.file);
-        if (asset_on_disk(&candidate_dir, &dist.library)
-            || asset_on_disk(&candidate_dir, &dist.legacy_library))
-            && asset_on_disk(&candidate_dir, &dist.shared)
-        {
-            return Some(RuntimeSource::Downloaded(lib));
-        }
-    }
     None
 }
 

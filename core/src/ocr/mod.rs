@@ -69,13 +69,20 @@ pub fn recognize_document(image: &RgbaImage, settings: &OcrSettings) -> Result<O
             tesseract::recognize_document(image, &settings.tesseract_languages)
         }
         OcrEngineChoice::Auto => {
+            let mut paddle_err = None;
             if let Some(ort) = assets::find_onnxruntime_library()
                 && let Some((spec, files)) = assets::resolve_model_files(&settings.model_id)
             {
-                return paddle::recognize_document(image, ort.path(), spec, &files);
+                match paddle::recognize_document(image, ort.path(), spec, &files) {
+                    Ok(doc) => return Ok(doc),
+                    Err(err) => paddle_err = Some(err),
+                }
             }
             if tesseract::is_available() {
                 return tesseract::recognize_document(image, &settings.tesseract_languages);
+            }
+            if let Some(err) = paddle_err {
+                return Err(err);
             }
             Err(t(
                 "No OCR engine is ready; download a PP-OCRv5 language model in Settings -> OCR or install system Tesseract 5",
@@ -274,5 +281,59 @@ mod tests {
         layout::sort_lines_by_rows(&mut lines);
         let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, vec!["Item", "Count", "Total"]);
+    }
+
+    #[test]
+    fn tsv_parser_preserves_korean_spaces_and_handles_arabic_rtl_geometry() {
+        let korean_tsv = [
+            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+            "5\t1\t1\t1\t1\t1\t10\t20\t60\t24\t95.0\t안녕",
+            "5\t1\t1\t1\t1\t2\t80\t20\t60\t24\t95.0\t하세요",
+        ]
+        .join("\n");
+        let korean_lines = tesseract::parse_tsv_lines(&korean_tsv, 300.0, 100.0);
+        assert_eq!(korean_lines.len(), 1);
+        assert_eq!(korean_lines[0].text, "안녕 하세요");
+
+        // Half-width katakana and Arabic presentation forms should not be double-width.
+        assert_eq!(layout::advance('ｶ'), 1.0);
+        assert_eq!(layout::advance('\u{FE8D}'), 1.0);
+        assert_eq!(layout::advance('中'), 2.0);
+        assert_eq!(layout::advance('한'), 2.0);
+
+        // Tesseract emits RTL words in logical order (first word on the right, second on the left).
+        let arabic_tsv = [
+            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+            "5\t1\t1\t1\t1\t1\t120\t20\t80\t24\t95.0\tمرحبا",
+            "5\t1\t1\t1\t1\t2\t20\t20\t80\t24\t95.0\tعالم",
+        ]
+        .join("\n");
+        let rtl_lines = tesseract::parse_tsv_lines(&arabic_tsv, 300.0, 100.0);
+        assert_eq!(rtl_lines.len(), 1);
+        assert!(rtl_lines[0].char_x.windows(2).all(|w| w[0] <= w[1]));
+        // Left word (x=20..100) must not collapse onto right edge (200).
+        assert!(rtl_lines[0].char_x[0] <= 21.0);
+        assert!(rtl_lines[0].char_x[2] < 100.0);
+        assert!(rtl_lines[0].char_x.last().copied().unwrap() >= 199.0);
+
+        let doc = OcrDocument::from_lines(rtl_lines, 300, 100, OcrEngineUsed::Tesseract);
+        assert_eq!(doc.full_text(false), "مرحبا عالم");
+
+        let mut sel = OcrSelection::default();
+        sel.set_document(doc);
+        // Drag across only the rightmost word ("مرحبا", x=120..200).
+        sel.begin_drag((200.0, 32.0));
+        sel.extend_drag((120.0, 32.0));
+        assert_eq!(sel.selected_text(false).as_deref(), Some("مرحبا"));
+    }
+
+    #[test]
+    fn paddle_speck_filter_preserves_large_headings_and_vertical_lines() {
+        let heading = RectF::from_xywh(10.0, 10.0, 50.0, 48.0).unwrap();
+        let vertical = RectF::from_xywh(10.0, 10.0, 24.0, 180.0).unwrap();
+        let speck = RectF::from_xywh(10.0, 10.0, 4.0, 5.0).unwrap();
+        assert!(!paddle::is_speck(&heading, 20.0));
+        assert!(!paddle::is_speck(&vertical, 20.0));
+        assert!(paddle::is_speck(&speck, 20.0));
     }
 }

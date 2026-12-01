@@ -58,6 +58,7 @@ struct Inner {
     popups: PopupLayer,
     pin_mode: bool,
     signature: RefCell<Option<BarSignature>>,
+    download_label: RefCell<Option<gtk::Label>>,
     on_action: RefCell<Option<ActionCallback>>,
 }
 
@@ -85,6 +86,7 @@ impl OcrBar {
             popups: popups.clone(),
             pin_mode,
             signature: RefCell::new(None),
+            download_label: RefCell::new(None),
             on_action: RefCell::new(None),
         }))
     }
@@ -114,6 +116,7 @@ impl OcrBar {
     pub fn sync(&self, state: &OcrOverlayState) {
         if !state.is_active() {
             if self.0.signature.replace(None).is_some() {
+                self.0.download_label.replace(None);
                 while let Some(child) = self.0.row.first_child() {
                     self.0.row.remove(&child);
                 }
@@ -150,7 +153,28 @@ impl OcrBar {
             self.0.widget.set_visible(true);
             return;
         }
+        // Update download percentage in place so an open engine-selector popover
+        // never loses its anchor widget during progress ticks.
+        if let PhaseSignature::NeedsSetup(DownloadState::Downloading(pct), _) = &next_sig.phase {
+            let same_shell = self.0.signature.borrow().as_ref().is_some_and(|prev| {
+                prev.language == next_sig.language
+                    && prev.engine == next_sig.engine
+                    && prev.model_id == next_sig.model_id
+                    && prev.download_mirror == next_sig.download_mirror
+                    && matches!(
+                        prev.phase,
+                        PhaseSignature::NeedsSetup(DownloadState::Downloading(_), _)
+                    )
+            });
+            if same_shell && let Some(label) = self.0.download_label.borrow().as_ref() {
+                label.set_label(&tf("Downloading OCR model ({0}%)…", &[&pct.to_string()]));
+                self.0.signature.replace(Some(next_sig));
+                self.0.widget.set_visible(true);
+                return;
+            }
+        }
         self.0.signature.replace(Some(next_sig));
+        self.0.download_label.replace(None);
         while let Some(child) = self.0.row.first_child() {
             self.0.row.remove(&child);
         }
@@ -171,6 +195,7 @@ impl OcrBar {
                         ));
                         status.set_margin_start(4);
                         status.set_margin_end(4);
+                        self.0.download_label.replace(Some(status.clone()));
                         self.0.row.append(&status);
 
                         let (cancel_btn, _) = floating_bar::text_button(&t("Cancel"));

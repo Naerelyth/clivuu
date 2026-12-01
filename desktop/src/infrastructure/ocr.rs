@@ -878,3 +878,28 @@ fn fetch_verified_asset(
     }
     Err(last_error)
 }
+
+/// Suggest a copyable package-manager command for installing a missing Tesseract `traineddata` pack.
+pub fn distro_install_hint(code: &str) -> String {
+    static OS_RELEASE: OnceLock<String> = OnceLock::new();
+    let lower = OS_RELEASE.get_or_init(|| {
+        fs::read_to_string("/etc/os-release")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    });
+    if lower.contains("fedora") || lower.contains("rhel") || lower.contains("centos") {
+        format!("sudo dnf install tesseract-langpack-{code}")
+    } else if lower.contains("debian")
+        || lower.contains("ubuntu")
+        || lower.contains("linuxmint")
+        || lower.contains("pop")
+    {
+        format!("sudo apt install tesseract-ocr-{}", code.replace('_', "-"))
+    } else if lower.contains("arch") || lower.contains("manjaro") || lower.contains("endeavouros") {
+        format!("sudo pacman -S tesseract-data-{code}")
+    } else if lower.contains("opensuse") || lower.contains("suse") {
+        format!("sudo zypper install tesseract-ocr-traineddata-{code}")
+    } else {
+        format!("tesseract-langpack-{code} ({code}.traineddata)")
+    }
+}

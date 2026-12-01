@@ -6,7 +6,6 @@ use crate::{
 };
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
-    fs,
     path::Path,
 };
 
@@ -278,12 +277,48 @@ fn check_status(
     Err(message.into())
 }
 
+struct RunFns {
+    create_tensor: FnCreateTensorWithData,
+    release_value: FnRelease,
+    run: FnRun,
+    is_tensor: FnIsTensor,
+    get_type_shape: FnGetTensorTypeAndShape,
+    release_type_shape: FnRelease,
+    get_elem_type: FnGetTensorElementType,
+    get_dims_count: FnGetDimensionsCount,
+    get_dims: FnGetDimensions,
+    get_elem_count: FnGetElementCount,
+    get_mutable_data: FnGetTensorMutableData,
+}
+
+impl RunFns {
+    unsafe fn load(api: *const *const c_void) -> Result<Self> {
+        // SAFETY: slots verified in `struct OrtApi`.
+        unsafe {
+            Ok(Self {
+                create_tensor: slot(api, SLOT_CREATE_TENSOR_WITH_DATA)?,
+                release_value: slot(api, SLOT_RELEASE_VALUE)?,
+                run: slot(api, SLOT_RUN)?,
+                is_tensor: slot(api, SLOT_IS_TENSOR)?,
+                get_type_shape: slot(api, SLOT_GET_TENSOR_TYPE_AND_SHAPE)?,
+                release_type_shape: slot(api, SLOT_RELEASE_TENSOR_TYPE_AND_SHAPE_INFO)?,
+                get_elem_type: slot(api, SLOT_GET_TENSOR_ELEMENT_TYPE)?,
+                get_dims_count: slot(api, SLOT_GET_DIMENSIONS_COUNT)?,
+                get_dims: slot(api, SLOT_GET_DIMENSIONS)?,
+                get_elem_count: slot(api, SLOT_GET_TENSOR_SHAPE_ELEMENT_COUNT)?,
+                get_mutable_data: slot(api, SLOT_GET_TENSOR_MUTABLE_DATA)?,
+            })
+        }
+    }
+}
+
 pub struct OrtModelSession<'a> {
     rt: &'a OrtRuntime,
     session: *mut c_void,
     release_session: FnRelease,
     input_name: CString,
     output_name: CString,
+    fns: RunFns,
 }
 
 impl Drop for OrtModelSession<'_> {
@@ -298,9 +333,12 @@ impl Drop for OrtModelSession<'_> {
 }
 
 impl<'a> OrtModelSession<'a> {
-    pub fn from_file(rt: &'a OrtRuntime, model_path: &Path, intra_threads: usize) -> Result<Self> {
-        let model_bytes = fs::read(model_path)?;
-        let (input_name, output_name) = parse_onnx_io_names(&model_bytes).unwrap_or_else(|| {
+    pub fn from_bytes(
+        rt: &'a OrtRuntime,
+        model_bytes: &[u8],
+        intra_threads: usize,
+    ) -> Result<Self> {
+        let (input_name, output_name) = parse_onnx_io_names(model_bytes).unwrap_or_else(|| {
             (
                 CString::new("x").unwrap(),
                 CString::new("fetch_name_0").unwrap(),
@@ -321,6 +359,7 @@ impl<'a> OrtModelSession<'a> {
         let create_session: FnCreateSessionFromArray =
             unsafe { slot(rt.api, SLOT_CREATE_SESSION_FROM_ARRAY)? };
         let release_session: FnRelease = unsafe { slot(rt.api, SLOT_RELEASE_SESSION)? };
+        let fns = unsafe { RunFns::load(rt.api)? };
 
         struct OptGuard(*mut c_void, FnRelease);
         impl Drop for OptGuard {
@@ -366,6 +405,7 @@ impl<'a> OrtModelSession<'a> {
             release_session,
             input_name,
             output_name,
+            fns,
         })
     }
 
@@ -378,25 +418,7 @@ impl<'a> OrtModelSession<'a> {
             return Err(t("ONNX input buffer size mismatch").into());
         }
 
-        // SAFETY: slots verified in `struct OrtApi`.
-        let create_tensor: FnCreateTensorWithData =
-            unsafe { slot(self.rt.api, SLOT_CREATE_TENSOR_WITH_DATA)? };
-        let release_value: FnRelease = unsafe { slot(self.rt.api, SLOT_RELEASE_VALUE)? };
-        let run_fn: FnRun = unsafe { slot(self.rt.api, SLOT_RUN)? };
-        let is_tensor: FnIsTensor = unsafe { slot(self.rt.api, SLOT_IS_TENSOR)? };
-        let get_type_shape: FnGetTensorTypeAndShape =
-            unsafe { slot(self.rt.api, SLOT_GET_TENSOR_TYPE_AND_SHAPE)? };
-        let release_type_shape: FnRelease =
-            unsafe { slot(self.rt.api, SLOT_RELEASE_TENSOR_TYPE_AND_SHAPE_INFO)? };
-        let get_elem_type: FnGetTensorElementType =
-            unsafe { slot(self.rt.api, SLOT_GET_TENSOR_ELEMENT_TYPE)? };
-        let get_dims_count: FnGetDimensionsCount =
-            unsafe { slot(self.rt.api, SLOT_GET_DIMENSIONS_COUNT)? };
-        let get_dims: FnGetDimensions = unsafe { slot(self.rt.api, SLOT_GET_DIMENSIONS)? };
-        let get_elem_count: FnGetElementCount =
-            unsafe { slot(self.rt.api, SLOT_GET_TENSOR_SHAPE_ELEMENT_COUNT)? };
-        let get_mutable_data: FnGetTensorMutableData =
-            unsafe { slot(self.rt.api, SLOT_GET_TENSOR_MUTABLE_DATA)? };
+        let fns = &self.fns;
 
         struct ValueGuard(*mut c_void, FnRelease);
         impl Drop for ValueGuard {
@@ -407,9 +429,9 @@ impl<'a> OrtModelSession<'a> {
             }
         }
 
-        let mut in_guard = ValueGuard(std::ptr::null_mut(), release_value);
+        let mut in_guard = ValueGuard(std::ptr::null_mut(), fns.release_value);
         self.rt.check(unsafe {
-            create_tensor(
+            (fns.create_tensor)(
                 self.rt.mem_info,
                 input.as_ptr().cast_mut().cast::<c_void>(),
                 std::mem::size_of_val(input),
@@ -424,10 +446,10 @@ impl<'a> OrtModelSession<'a> {
         let in_names = [self.input_name.as_ptr()];
         let in_vals = [input_val.cast_const()];
         let out_names = [self.output_name.as_ptr()];
-        let mut out_guard = ValueGuard(std::ptr::null_mut(), release_value);
+        let mut out_guard = ValueGuard(std::ptr::null_mut(), fns.release_value);
 
         self.rt.check(unsafe {
-            run_fn(
+            (fns.run)(
                 self.session,
                 std::ptr::null(),
                 in_names.as_ptr(),
@@ -441,7 +463,8 @@ impl<'a> OrtModelSession<'a> {
         let out_val = out_guard.0;
 
         let mut flag: c_int = 0;
-        self.rt.check(unsafe { is_tensor(out_val, &mut flag) })?;
+        self.rt
+            .check(unsafe { (fns.is_tensor)(out_val, &mut flag) })?;
         if flag == 0 {
             return Err(t("ONNX model output is not a tensor").into());
         }
@@ -454,29 +477,29 @@ impl<'a> OrtModelSession<'a> {
                 }
             }
         }
-        let mut shape_guard = ShapeGuard(std::ptr::null_mut(), release_type_shape);
+        let mut shape_guard = ShapeGuard(std::ptr::null_mut(), fns.release_type_shape);
         self.rt
-            .check(unsafe { get_type_shape(out_val, &mut shape_guard.0) })?;
+            .check(unsafe { (fns.get_type_shape)(out_val, &mut shape_guard.0) })?;
         let shape_info = shape_guard.0;
 
         let mut elem_type: u32 = 0;
         self.rt
-            .check(unsafe { get_elem_type(shape_info, &mut elem_type) })?;
+            .check(unsafe { (fns.get_elem_type)(shape_info, &mut elem_type) })?;
         if elem_type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT {
             return Err(t("ONNX model output tensor is not float32").into());
         }
 
         let mut dim_count: usize = 0;
         self.rt
-            .check(unsafe { get_dims_count(shape_info, &mut dim_count) })?;
+            .check(unsafe { (fns.get_dims_count)(shape_info, &mut dim_count) })?;
         let mut out_dims = vec![0i64; dim_count];
         if dim_count > 0 {
             self.rt
-                .check(unsafe { get_dims(shape_info, out_dims.as_mut_ptr(), dim_count) })?;
+                .check(unsafe { (fns.get_dims)(shape_info, out_dims.as_mut_ptr(), dim_count) })?;
         }
         let mut elem_count: usize = 0;
         self.rt
-            .check(unsafe { get_elem_count(shape_info, &mut elem_count) })?;
+            .check(unsafe { (fns.get_elem_count)(shape_info, &mut elem_count) })?;
         let dims_product = out_dims
             .iter()
             .try_fold(1usize, |acc, &d| usize::try_from(d).ok()?.checked_mul(acc));
@@ -488,7 +511,7 @@ impl<'a> OrtModelSession<'a> {
 
         let mut raw_ptr: *mut c_void = std::ptr::null_mut();
         self.rt
-            .check(unsafe { get_mutable_data(out_val, &mut raw_ptr) })?;
+            .check(unsafe { (fns.get_mutable_data)(out_val, &mut raw_ptr) })?;
         if raw_ptr.is_null() && elem_count > 0 {
             return Err(t("ONNX model returned an empty tensor buffer").into());
         }

@@ -8,7 +8,7 @@ use ::image::{Rgb, RgbImage};
 use std::path::Path;
 
 use super::{
-    assets::{ModelFiles, ModelSpec, verify_model_files},
+    assets::{DETECTOR, ModelFiles, ModelSpec, read_verified_asset},
     layout::{self, char_boundaries, lookalikes},
     model::{OcrDocument, OcrEngineUsed, OcrLine, RectF},
     ort_api::{OrtModelSession, OrtRuntime},
@@ -21,19 +21,18 @@ const DETECT_BOX_THRESHOLD: f32 = 0.60;
 const DETECT_UNCLIP_RATIO: f32 = 1.50;
 const DETECT_MAX_CANDIDATES: usize = 1000;
 
-const TILE_TRIGGER_HEIGHT: u32 = 2048;
-const TILE_HEIGHT: u32 = 1600;
+const TILE_TRIGGER_SIDE: u32 = 2048;
+const TILE_SPAN: u32 = 1600;
 const TILE_OVERLAP: u32 = 96;
 
 const REC_HEIGHT: u32 = 48;
 const REC_MIN_WIDTH: f32 = 320.0;
 const REC_MAX_WIDTH: f32 = 3200.0;
+const REC_BATCH_SIZE: usize = 8;
 
 const MIN_CONFIDENCE: f32 = 0.55;
 const SINGLE_CHAR_CONFIDENCE: f32 = 0.60;
 const SINGLE_CHAR_HEIGHT: f32 = 0.60;
-const GLYPH_HEIGHT: f32 = 1.80;
-const GLYPH_ASPECT: f32 = 1.20;
 const SPECK_SIZE: f32 = 0.50;
 const RULE_CONTRAST: i32 = 32;
 const RULE_COVERAGE: f32 = 0.90;
@@ -64,16 +63,20 @@ pub fn recognize_document(
     {
         return Err(t("The image exceeds 48 megapixels or has invalid dimensions").into());
     }
-    verify_model_files(spec, files)?;
+    let detector_bytes = read_verified_asset(&files.detector, &DETECTOR)?;
+    let recognizer_bytes = read_verified_asset(&files.recognizer, &spec.recognizer)?;
+    let dict_bytes = read_verified_asset(&files.dict, &spec.dict)?;
 
     let threads = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
         .clamp(1, 4);
     let runtime = OrtRuntime::load(ort_lib)?;
-    let detector = OrtModelSession::from_file(&runtime, &files.detector, threads)?;
-    let recognizer = OrtModelSession::from_file(&runtime, &files.recognizer, threads)?;
-    let dict: Vec<String> = std::fs::read_to_string(&files.dict)?
+    let detector = OrtModelSession::from_bytes(&runtime, &detector_bytes, threads)?;
+    drop(detector_bytes);
+    let recognizer = OrtModelSession::from_bytes(&runtime, &recognizer_bytes, threads)?;
+    drop(recognizer_bytes);
+    let dict: Vec<String> = String::from_utf8(dict_bytes)?
         .lines()
         .map(str::to_owned)
         .collect();
@@ -146,9 +149,9 @@ pub fn recognize_document(
         }
     }
 
+    let reads = recognize_crops_batched(&recognizer, &dict, &crops)?;
     let mut lines: Vec<OcrLine> = Vec::with_capacity(crops.len());
-    for (bounds, crop) in rects.into_iter().zip(crops.iter()) {
-        let read = recognize_line(&recognizer, &dict, crop)?;
+    for (bounds, read) in rects.into_iter().zip(reads.into_iter()) {
         if is_noise(&bounds, &read, body_height) {
             continue;
         }
@@ -189,57 +192,106 @@ pub fn rgba_to_white_matted_rgb(image: &RgbaImage) -> RgbImage {
     RgbImage::from_raw(w, h, raw).expect("RGB dimensions match")
 }
 
+fn merge_tile_quad(
+    all: &mut Vec<[PointF; 4]>,
+    quad: [PointF; 4],
+    seam_start: f32,
+    seam_end: f32,
+    horizontal_seam: bool,
+) {
+    let Some(rect) = quad_bounds(&quad) else {
+        return;
+    };
+    let touches_seam = if horizontal_seam {
+        rect.left() < seam_end && rect.right() > seam_start
+    } else {
+        rect.top() < seam_end && rect.bottom() > seam_start
+    };
+    if touches_seam {
+        // When a text line crosses a tile boundary, the earlier tile often captures a
+        // clipped half-box flush against `seam_end` while the overlapping tile contains
+        // the complete box. Prefer the larger/more-complete box instead of blindly
+        // dropping the newcomer.
+        if let Some(idx) = all.iter().position(|existing| {
+            quad_bounds(existing).is_some_and(|er| {
+                rect_iou(er, rect) > 0.35 || contains_mostly(er, rect) || contains_mostly(rect, er)
+            })
+        }) {
+            if let Some(er) = quad_bounds(&all[idx]) {
+                let old_area = er.width * er.height;
+                let new_area = rect.width * rect.height;
+                if new_area > old_area * 1.05 {
+                    all[idx] = quad;
+                }
+            }
+            return;
+        }
+    }
+    all.push(quad);
+}
+
 fn detect_full_or_tiled(
     detector: &OrtModelSession<'_>,
     rgb: &RgbImage,
 ) -> Result<Vec<[PointF; 4]>> {
     let (w, h) = rgb.dimensions();
-    if h <= TILE_TRIGGER_HEIGHT || h <= w.saturating_mul(2) {
-        return detect_single(detector, rgb);
-    }
-
-    // Long vertical screenshot (e.g. scrolling capture): slice with overlap so small UI font isn't
-    // crushed by resizing an 8000px-tall image down to 1920px.
-    let step = TILE_HEIGHT - TILE_OVERLAP;
-    let mut all: Vec<[PointF; 4]> = Vec::new();
-    let mut y0 = 0u32;
-    while y0 < h {
-        let th = TILE_HEIGHT.min(h - y0);
-        let tile = imageops::crop_imm(rgb, 0, y0, w, th).to_image();
-        let mut quads = detect_single(detector, &tile)?;
-        for q in &mut quads {
-            for p in q.iter_mut() {
-                p.y += y0 as f32;
-            }
-        }
-        if y0 > 0 {
-            let seam_top = y0 as f32;
-            let seam_bottom = (y0 + TILE_OVERLAP) as f32;
-            for q in quads {
-                let Some(rect) = quad_bounds(&q) else {
-                    continue;
-                };
-                if rect.top() < seam_bottom && rect.bottom() > seam_top {
-                    let duplicate = all.iter().any(|existing| {
-                        quad_bounds(existing).is_some_and(|er| {
-                            rect_iou(er, rect) > 0.45 || contains_mostly(er, rect)
-                        })
-                    });
-                    if duplicate {
-                        continue;
-                    }
+    let step = TILE_SPAN - TILE_OVERLAP;
+    if h > TILE_TRIGGER_SIDE && h > w.saturating_mul(2) {
+        // Long vertical screenshot (e.g. scrolling capture): slice with overlap so small UI font
+        // isn't crushed by resizing an 8000px-tall image down to 1920px.
+        let mut all: Vec<[PointF; 4]> = Vec::new();
+        let mut y0 = 0u32;
+        while y0 < h {
+            let th = TILE_SPAN.min(h - y0);
+            let tile = imageops::crop_imm(rgb, 0, y0, w, th).to_image();
+            let mut quads = detect_single(detector, &tile)?;
+            for q in &mut quads {
+                for p in q.iter_mut() {
+                    p.y += y0 as f32;
                 }
-                all.push(q);
             }
-        } else {
-            all.extend(quads);
+            if y0 > 0 {
+                for q in quads {
+                    merge_tile_quad(&mut all, q, y0 as f32, (y0 + TILE_OVERLAP) as f32, false);
+                }
+            } else {
+                all.extend(quads);
+            }
+            if y0 + th >= h {
+                break;
+            }
+            y0 += step;
         }
-        if y0 + th >= h {
-            break;
-        }
-        y0 += step;
+        return Ok(all);
     }
-    Ok(all)
+    if w > TILE_TRIGGER_SIDE && w > h.saturating_mul(2) {
+        // Wide horizontal screenshot (e.g. horizontal scrolling capture or panoramic strip).
+        let mut all: Vec<[PointF; 4]> = Vec::new();
+        let mut x0 = 0u32;
+        while x0 < w {
+            let tw = TILE_SPAN.min(w - x0);
+            let tile = imageops::crop_imm(rgb, x0, 0, tw, h).to_image();
+            let mut quads = detect_single(detector, &tile)?;
+            for q in &mut quads {
+                for p in q.iter_mut() {
+                    p.x += x0 as f32;
+                }
+            }
+            if x0 > 0 {
+                for q in quads {
+                    merge_tile_quad(&mut all, q, x0 as f32, (x0 + TILE_OVERLAP) as f32, true);
+                }
+            } else {
+                all.extend(quads);
+            }
+            if x0 + tw >= w {
+                break;
+            }
+            x0 += step;
+        }
+        return Ok(all);
+    }
+    detect_single(detector, rgb)
 }
 
 fn detect_single(detector: &OrtModelSession<'_>, img: &RgbImage) -> Result<Vec<[PointF; 4]>> {
@@ -300,10 +352,12 @@ fn detect_single(detector: &OrtModelSession<'_>, img: &RgbImage) -> Result<Vec<[
         pw as f32,
         ph as f32,
     );
+    let max_x = img.width() as f32;
+    let max_y = img.height() as f32;
     for q in &mut quads {
         for p in q.iter_mut() {
-            p.x -= pad_left as f32;
-            p.y -= pad_top as f32;
+            p.x = (p.x - pad_left as f32).clamp(0.0, max_x);
+            p.y = (p.y - pad_top as f32).clamp(0.0, max_y);
         }
     }
     Ok(quads)
@@ -592,9 +646,14 @@ fn rotated_quad_crop(img: &RgbImage, pts: &[PointF; 4]) -> Option<RgbImage> {
         return None;
     }
 
-    // Fast path when virtually axis-aligned.
+    // Fast path when virtually axis-aligned. Still rotate vertical lines 270 deg
+    // so the horizontal SVTR recognizer can read vertical text columns.
     if (pts[1].y - pts[0].y).abs() < 1.5 && (pts[3].x - pts[0].x).abs() < 1.5 {
-        return quad_bounds(pts).and_then(|r| axis_aligned_crop(img, &r));
+        let mut crop = quad_bounds(pts).and_then(|r| axis_aligned_crop(img, &r))?;
+        if crop.height() as f32 >= crop.width() as f32 * 1.5 {
+            crop = imageops::rotate270(&crop);
+        }
+        return Some(crop);
     }
 
     let mut out = RgbImage::new(dst_w, dst_h);
@@ -652,29 +711,22 @@ fn axis_aligned_crop(img: &RgbImage, rect: &RectF) -> Option<RgbImage> {
     Some(imageops::crop_imm(img, x, y, right - x, bottom - y).to_image())
 }
 
-fn recognize_line(
-    recognizer: &OrtModelSession<'_>,
-    dict: &[String],
-    crop: &RgbImage,
-) -> Result<ReadResult> {
+fn crop_tensor_width(crop: &RgbImage) -> (u32, u32) {
     let (w, h) = crop.dimensions();
-    if w == 0 || h == 0 {
-        return Ok(ReadResult::default());
-    }
-    let ratio = w as f32 / h as f32;
+    let ratio = w as f32 / h.max(1) as f32;
     let tensor_w = ((REC_HEIGHT as f32) * ratio.max(REC_MIN_WIDTH / REC_HEIGHT as f32))
         .floor()
         .clamp(1.0, REC_MAX_WIDTH) as u32;
     let content_w = ((REC_HEIGHT as f32) * ratio)
         .ceil()
         .clamp(1.0, tensor_w as f32) as u32;
+    (tensor_w, content_w)
+}
 
+fn fill_rec_slice(crop: &RgbImage, content_w: u32, tensor_w: u32, dst: &mut [f32]) {
     let resized = imageops::resize(crop, content_w, REC_HEIGHT, imageops::FilterType::Triangle);
-
-    // BGR `[-1, 1]` normalization into `[1, 3, 48, tensor_w]`, right-padded with `0.0`.
     let plane = (REC_HEIGHT * tensor_w) as usize;
-    let mut tensor = vec![0.0f32; plane * 3];
-    let (b_plane, rest) = tensor.split_at_mut(plane);
+    let (b_plane, rest) = dst.split_at_mut(plane);
     let (g_plane, r_plane) = rest.split_at_mut(plane);
     let tw_usize = tensor_w as usize;
     let cw_usize = content_w as usize;
@@ -684,14 +736,117 @@ fn recognize_line(
         let src_row = y * cw_usize * 3;
         for x in 0..cw_usize {
             let s = src_row + x * 3;
-            let r = raw[s] as f32 * (2.0 / 255.0) - 1.0;
-            let g = raw[s + 1] as f32 * (2.0 / 255.0) - 1.0;
-            let b = raw[s + 2] as f32 * (2.0 / 255.0) - 1.0;
-            b_plane[dst_row + x] = b;
-            g_plane[dst_row + x] = g;
-            r_plane[dst_row + x] = r;
+            b_plane[dst_row + x] = raw[s + 2] as f32 * (2.0 / 255.0) - 1.0;
+            g_plane[dst_row + x] = raw[s + 1] as f32 * (2.0 / 255.0) - 1.0;
+            r_plane[dst_row + x] = raw[s] as f32 * (2.0 / 255.0) - 1.0;
         }
     }
+}
+
+fn recognize_crops_batched(
+    recognizer: &OrtModelSession<'_>,
+    dict: &[String],
+    crops: &[RgbImage],
+) -> Result<Vec<ReadResult>> {
+    let mut results: Vec<ReadResult> = (0..crops.len()).map(|_| ReadResult::default()).collect();
+    let mut valid_indices: Vec<(usize, u32, u32)> = crops
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, crop)| {
+            let (w, h) = crop.dimensions();
+            if w == 0 || h == 0 {
+                return None;
+            }
+            let (tw, cw) = crop_tensor_width(crop);
+            Some((idx, tw, cw))
+        })
+        .collect();
+    valid_indices.sort_by_key(|&(_, tw, _)| tw);
+
+    let mut pos = 0usize;
+    while pos < valid_indices.len() {
+        let min_tw = valid_indices[pos].1;
+        let max_allowed = ((min_tw as f32) * 1.5).ceil() as u32;
+        let mut end = pos + 1;
+        while end < valid_indices.len()
+            && end - pos < REC_BATCH_SIZE
+            && valid_indices[end].1 <= max_allowed
+        {
+            end += 1;
+        }
+        let chunk = &valid_indices[pos..end];
+        pos = end;
+
+        if chunk.len() == 1 {
+            let (idx, tw, cw) = chunk[0];
+            results[idx] = recognize_line(recognizer, dict, &crops[idx], tw, cw)?;
+            continue;
+        }
+
+        let batch = chunk.len();
+        let batch_tw = chunk.last().map_or(min_tw, |&(_, tw, _)| tw);
+        let item_elems = (REC_HEIGHT * batch_tw) as usize * 3;
+        let mut tensor = vec![0.0f32; batch * item_elems];
+        for (slot, &(idx, _, cw)) in chunk.iter().enumerate() {
+            fill_rec_slice(
+                &crops[idx],
+                cw,
+                batch_tw,
+                &mut tensor[slot * item_elems..(slot + 1) * item_elems],
+            );
+        }
+        let shape = [batch as i64, 3, i64::from(REC_HEIGHT), i64::from(batch_tw)];
+        match recognizer.run_f32(&shape, &tensor) {
+            Ok((out_dims, logits))
+                if matches!(
+                    out_dims.as_slice(),
+                    [b, t, v] if *b as usize == batch && *t > 0 && *v > 1
+                ) =>
+            {
+                let steps = out_dims[1] as usize;
+                let vocab = out_dims[2] as usize;
+                let stride = steps * vocab;
+                if logits.len() >= batch * stride {
+                    for (slot, &(idx, _, cw)) in chunk.iter().enumerate() {
+                        results[idx] = ctc_greedy_decode(
+                            &logits[slot * stride..(slot + 1) * stride],
+                            steps,
+                            vocab,
+                            dict,
+                            batch_tw,
+                            cw,
+                        );
+                    }
+                    continue;
+                }
+                for &(idx, tw, cw) in chunk {
+                    results[idx] = recognize_line(recognizer, dict, &crops[idx], tw, cw)?;
+                }
+            }
+            _ => {
+                // Fall back to single-line inference if an external model fixes batch=1.
+                for &(idx, tw, cw) in chunk {
+                    results[idx] = recognize_line(recognizer, dict, &crops[idx], tw, cw)?;
+                }
+            }
+        }
+    }
+    Ok(results)
+}
+
+fn recognize_line(
+    recognizer: &OrtModelSession<'_>,
+    dict: &[String],
+    crop: &RgbImage,
+    tensor_w: u32,
+    content_w: u32,
+) -> Result<ReadResult> {
+    let (w, h) = crop.dimensions();
+    if w == 0 || h == 0 {
+        return Ok(ReadResult::default());
+    }
+    let mut tensor = vec![0.0f32; (REC_HEIGHT * tensor_w) as usize * 3];
+    fill_rec_slice(crop, content_w, tensor_w, &mut tensor);
 
     let shape = [1i64, 3, i64::from(REC_HEIGHT), i64::from(tensor_w)];
     let (out_dims, logits) = recognizer.run_f32(&shape, &tensor)?;
@@ -708,8 +863,8 @@ fn recognize_line(
         steps,
         vocab,
         dict,
-        w,
-        h,
+        tensor_w,
+        content_w,
     ))
 }
 
@@ -718,8 +873,8 @@ fn ctc_greedy_decode(
     steps: usize,
     vocab: usize,
     dict: &[String],
-    crop_w: u32,
-    crop_h: u32,
+    tensor_w: u32,
+    content_w: u32,
 ) -> ReadResult {
     let mut text = String::new();
     let mut raw_positions = Vec::new();
@@ -769,7 +924,7 @@ fn ctc_greedy_decode(
     } else {
         0.0
     };
-    let positions = to_crop_space(raw_positions, steps, crop_w, crop_h);
+    let positions = to_crop_space(raw_positions, steps, tensor_w, content_w);
     ReadResult {
         text,
         positions,
@@ -777,12 +932,9 @@ fn ctc_greedy_decode(
     }
 }
 
-fn to_crop_space(mut positions: Vec<f32>, steps: usize, w: u32, h: u32) -> Vec<f32> {
-    let ratio = w as f32 / h.max(1) as f32;
-    let tensor_w = ((REC_HEIGHT as f32) * ratio.max(REC_MIN_WIDTH / REC_HEIGHT as f32))
-        .floor()
-        .min(REC_MAX_WIDTH);
-    let content_w = ((REC_HEIGHT as f32) * ratio).ceil().min(tensor_w).max(1.0);
+fn to_crop_space(mut positions: Vec<f32>, steps: usize, tensor_w: u32, content_w: u32) -> Vec<f32> {
+    let tensor_w = tensor_w.max(1) as f32;
+    let content_w = content_w.max(1) as f32;
     let half_step = if steps > 0 { 0.5 / steps as f32 } else { 0.0 };
     for p in &mut positions {
         *p = ((*p + half_step) * tensor_w / content_w).clamp(0.0, 1.0);
@@ -790,11 +942,8 @@ fn to_crop_space(mut positions: Vec<f32>, steps: usize, w: u32, h: u32) -> Vec<f
     positions
 }
 
-fn is_speck(bounds: &RectF, body_height: f32) -> bool {
-    if bounds.height < SPECK_SIZE * body_height && bounds.width < SPECK_SIZE * body_height {
-        return true;
-    }
-    bounds.height > GLYPH_HEIGHT * body_height && bounds.width < GLYPH_ASPECT * bounds.height
+pub(super) fn is_speck(bounds: &RectF, body_height: f32) -> bool {
+    bounds.height < SPECK_SIZE * body_height && bounds.width < SPECK_SIZE * body_height
 }
 
 fn is_noise(bounds: &RectF, read: &ReadResult, body_height: f32) -> bool {

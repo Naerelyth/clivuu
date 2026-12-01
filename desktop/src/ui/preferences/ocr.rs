@@ -1,14 +1,14 @@
 //! OCR preferences page: recognition behavior, system-aware Tesseract language pack selector,
 //! local ONNX Runtime status, and explicit PP-OCRv5 language pack management.
 use super::Preferences;
-use crate::infrastructure::ocr::{DownloadState, OcrDownloadManager};
+use crate::infrastructure::ocr::{DownloadState, OcrDownloadManager, distro_install_hint};
 use adw::prelude::*;
 use clivuu_core::{
     i18n::{t, tf},
     ocr::{
         assets::{
             DETECTOR, MODELS, RuntimeSource, current_runtime_distribution,
-            find_onnxruntime_library, is_model_installed, models_dir, runtime_dir,
+            find_onnxruntime_library, models_dir, runtime_dir,
         },
         tesseract,
     },
@@ -198,7 +198,7 @@ impl Preferences {
             "Korean, Cyrillic, Arabic, Greek, and Thai",
         );
 
-        type ModelRefresher = Rc<dyn Fn(&str)>;
+        type ModelRefresher = Rc<dyn Fn(&str, bool)>;
         let mut model_refreshers: Vec<ModelRefresher> = Vec::new();
 
         {
@@ -208,7 +208,7 @@ impl Preferences {
             let rt_size_ref = rt_size_lbl.clone();
             let rt_pill_ref = rt_status_pill.clone();
             let rt_btn_ref = rt_btn.clone();
-            model_refreshers.push(Rc::new(move |_| {
+            model_refreshers.push(Rc::new(move |_, _| {
                 let manager = OcrDownloadManager::shared();
                 rt_row_ref.remove_css_class("error");
                 match (find_onnxruntime_library(), manager.state("runtime")) {
@@ -390,9 +390,8 @@ impl Preferences {
             let pill_ref = active_pill.clone();
             let prim_ref = primary_btn.clone();
             let del_ref = delete_btn.clone();
-            model_refreshers.push(Rc::new(move |active_model: &str| {
+            model_refreshers.push(Rc::new(move |active_model: &str, any_installed: bool| {
                 let manager = OcrDownloadManager::shared();
-                let any_installed = MODELS.iter().any(|m| is_model_installed(m.id));
                 row_ref.set_title(&spec.localized_name());
                 let pack_mib = (spec.recognizer.size + spec.dict.size + DETECTOR.size) as f64
                     / (1024.0 * 1024.0);
@@ -477,7 +476,7 @@ impl Preferences {
         {
             let exp_ref = more_expander.clone();
             let tile_ref = more_tile.clone();
-            model_refreshers.push(Rc::new(move |active_model: &str| {
+            model_refreshers.push(Rc::new(move |active_model: &str, _any_installed: bool| {
                 let manager = OcrDownloadManager::shared();
                 let mut any_regional_installed = false;
                 let mut any_regional_active = false;
@@ -522,10 +521,14 @@ impl Preferences {
             let refreshers = Rc::new(model_refreshers);
             let run = refreshers.clone();
             self.bind(&["ocr-model", "ocr-engine"], true, move |values| {
-                OcrDownloadManager::shared().refresh_states();
+                let manager = OcrDownloadManager::shared();
+                manager.refresh_states();
+                let any_installed = MODELS
+                    .iter()
+                    .any(|m| matches!(manager.state(m.id), DownloadState::Installed));
                 let active = values["ocr-model"].as_str().unwrap_or("chinese");
                 for f in run.iter() {
-                    f(active);
+                    f(active, any_installed);
                 }
             });
             refreshers
@@ -536,13 +539,17 @@ impl Preferences {
                 let Some(prefs) = weak.upgrade() else {
                     return;
                 };
+                let manager = OcrDownloadManager::shared();
+                let any_installed = MODELS
+                    .iter()
+                    .any(|m| matches!(manager.state(m.id), DownloadState::Installed));
                 let vals = prefs.config.values();
                 let active = vals
                     .get("ocr-model")
                     .and_then(|v| v.as_str())
                     .unwrap_or("chinese");
                 for f in refresh_all.iter() {
-                    f(active);
+                    f(active, any_installed);
                 }
             });
             self.ocr_subscription.replace(Some(sub));
@@ -609,40 +616,10 @@ impl Preferences {
             check: gtk::CheckButton,
             state_lbl: gtk::Label,
         }
-        let mut row_widgets: Vec<LangRowWidgets> = Vec::with_capacity(codes.len());
+        let row_widgets: Rc<RefCell<Vec<LangRowWidgets>>> =
+            Rc::new(RefCell::new(Vec::with_capacity(codes.len())));
 
-        for code in codes {
-            let row = adw::ActionRow::new();
-            row.set_use_markup(false);
-            let check = gtk::CheckButton::builder()
-                .valign(gtk::Align::Center)
-                .build();
-            check.set_widget_name(&format!("ocr-tess-{code}"));
-            row.add_prefix(&check);
-            row.set_activatable_widget(Some(&check));
-
-            let suffix = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            suffix.set_valign(gtk::Align::Center);
-            let code_pill = gtk::Label::builder()
-                .label(&code)
-                .valign(gtk::Align::Center)
-                .css_classes(["clivuu-ocr-code-pill"])
-                .build();
-            let state_lbl = gtk::Label::builder().valign(gtk::Align::Center).build();
-            suffix.append(&code_pill);
-            suffix.append(&state_lbl);
-            row.add_suffix(&suffix);
-            expander.add_row(&row);
-
-            row_widgets.push(LangRowWidgets {
-                code,
-                row,
-                check,
-                state_lbl,
-            });
-        }
-
-        // Package-manager install guidance & live rescan footer row
+        // Package-manager install guidance & live rescan footer row (always kept last).
         let hint_row = adw::ActionRow::new();
         hint_row.set_use_markup(false);
         self.text(&hint_row, "title", "Install more system language packs");
@@ -662,15 +639,14 @@ impl Preferences {
         hint_suffix.append(&copy_cmd_btn);
         hint_suffix.append(&refresh_btn);
         hint_row.add_suffix(&hint_suffix);
-        expander.add_row(&hint_row);
 
-        let current_hint_cmd = Rc::new(RefCell::new(tesseract::distro_install_hint("chi_sim")));
+        let current_hint_cmd = Rc::new(RefCell::new(distro_install_hint("chi_sim")));
         {
             let weak = Rc::downgrade(self);
             let cmd_ref = current_hint_cmd.clone();
             copy_cmd_btn.connect_clicked(move |_| {
                 if let Some(display) = gdk::Display::default() {
-                    display.clipboard().set_text(&cmd_ref.borrow());
+                    crate::platform::integration::clipboard::set_text(&display, &cmd_ref.borrow());
                     if let Some(prefs) = weak.upgrade() {
                         prefs.toasts.add_toast(adw::Toast::new(&t("Copied")));
                     }
@@ -678,7 +654,6 @@ impl Preferences {
             });
         }
 
-        let row_widgets = Rc::new(row_widgets);
         let sync_ui: Rc<dyn Fn(&str)> = {
             let exp_ref = expander.clone();
             let pill_ref = summary_pill.clone();
@@ -697,7 +672,7 @@ impl Preferences {
                 let mut missing_selected_codes = Vec::new();
                 let mut missing_selected_names = Vec::new();
 
-                for w in rows_ref.iter() {
+                for w in rows_ref.borrow().iter() {
                     let is_inst = installed.iter().any(|c| c == &w.code);
                     let is_sel = selected.iter().any(|c| c == &w.code);
                     w.row.set_title(&tesseract::language_display_name(&w.code));
@@ -766,7 +741,7 @@ impl Preferences {
                             .find(|c| !installed.iter().any(|inst| inst == c))
                     })
                     .unwrap_or("chi_sim");
-                let cmd = tesseract::distro_install_hint(target_missing);
+                let cmd = distro_install_hint(target_missing);
                 hint_row_ref.set_subtitle(&cmd);
                 hint_cmd_ref.replace(cmd);
 
@@ -774,47 +749,123 @@ impl Preferences {
             })
         };
 
-        for w in row_widgets.iter() {
+        let append_lang_row = {
             let weak = Rc::downgrade(self);
+            let exp_ref = expander.clone();
             let rows_ref = row_widgets.clone();
             let syncing_ref = syncing.clone();
             let sync_after_reject = sync_ui.clone();
-            w.check.connect_toggled(move |btn| {
-                if syncing_ref.get() {
+            Rc::new(move |code: String| {
+                if rows_ref.borrow().iter().any(|item| item.code == code) {
                     return;
                 }
-                let Some(prefs) = weak.upgrade() else {
-                    return;
-                };
-                let next_codes: Vec<&str> = rows_ref
-                    .iter()
-                    .filter(|item| item.check.is_active())
-                    .map(|item| item.code.as_str())
-                    .collect();
-                if next_codes.is_empty() {
-                    syncing_ref.set(true);
-                    btn.set_active(true);
-                    syncing_ref.set(false);
-                    prefs
-                        .toasts
-                        .add_toast(adw::Toast::new(&t("Keep at least one language selected")));
-                    let cur = prefs.config.values()["ocr-languages"]
+                let row = adw::ActionRow::new();
+                row.set_use_markup(false);
+                let check = gtk::CheckButton::builder()
+                    .valign(gtk::Align::Center)
+                    .build();
+                check.set_widget_name(&format!("ocr-tess-{code}"));
+                row.add_prefix(&check);
+                row.set_activatable_widget(Some(&check));
+
+                let suffix = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                suffix.set_valign(gtk::Align::Center);
+                let code_pill = gtk::Label::builder()
+                    .label(&code)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["clivuu-ocr-code-pill"])
+                    .build();
+                let state_lbl = gtk::Label::builder().valign(gtk::Align::Center).build();
+                suffix.append(&code_pill);
+                suffix.append(&state_lbl);
+                row.add_suffix(&suffix);
+                exp_ref.add_row(&row);
+
+                let weak = weak.clone();
+                let rows_ref_cb = rows_ref.clone();
+                let syncing_cb = syncing_ref.clone();
+                let sync_cb = sync_after_reject.clone();
+                check.connect_toggled(move |btn| {
+                    if syncing_cb.get() {
+                        return;
+                    }
+                    let Some(prefs) = weak.upgrade() else {
+                        return;
+                    };
+                    let rows = rows_ref_cb.borrow();
+                    let mut next_codes: Vec<String> = rows
+                        .iter()
+                        .filter(|item| item.check.is_active())
+                        .map(|item| item.code.clone())
+                        .collect();
+                    // Preserve any external/custom codes configured outside the visible rows.
+                    let existing_spec = prefs.config.values()["ocr-languages"]
                         .as_str()
-                        .unwrap_or("eng")
+                        .unwrap_or("")
                         .to_owned();
-                    sync_after_reject(&cur);
-                    return;
-                }
-                prefs.change("ocr-languages", json!(next_codes.join("+")));
-            });
+                    for custom in tesseract::parse_language_codes(&existing_spec) {
+                        if !rows.iter().any(|item| item.code == custom)
+                            && !next_codes.contains(&custom)
+                        {
+                            next_codes.push(custom);
+                        }
+                    }
+                    drop(rows);
+                    if next_codes.is_empty() {
+                        syncing_cb.set(true);
+                        btn.set_active(true);
+                        syncing_cb.set(false);
+                        prefs
+                            .toasts
+                            .add_toast(adw::Toast::new(&t("Keep at least one language selected")));
+                        let cur = prefs.config.values()["ocr-languages"]
+                            .as_str()
+                            .unwrap_or("eng")
+                            .to_owned();
+                        sync_cb(&cur);
+                        return;
+                    }
+                    prefs.change("ocr-languages", json!(next_codes.join("+")));
+                });
+
+                rows_ref.borrow_mut().push(LangRowWidgets {
+                    code,
+                    row,
+                    check,
+                    state_lbl,
+                });
+            })
+        };
+
+        for code in codes {
+            append_lang_row(code);
         }
+        expander.add_row(&hint_row);
 
         {
             let weak = Rc::downgrade(self);
             let inst_ref = installed_cache.clone();
             let sync_fn = sync_ui.clone();
+            let add_row = append_lang_row.clone();
+            let exp_ref = expander.clone();
+            let hint_row_ref = hint_row.clone();
+            let rows_ref = row_widgets.clone();
             refresh_btn.connect_clicked(move |_| {
-                inst_ref.replace(tesseract::installed_languages());
+                tesseract::refresh_availability();
+                let fresh = tesseract::installed_languages();
+                let missing_rows: Vec<String> = fresh
+                    .iter()
+                    .filter(|c| !rows_ref.borrow().iter().any(|item| &item.code == *c))
+                    .cloned()
+                    .collect();
+                inst_ref.replace(fresh);
+                if !missing_rows.is_empty() {
+                    exp_ref.remove(&hint_row_ref);
+                    for code in missing_rows {
+                        add_row(code);
+                    }
+                    exp_ref.add_row(&hint_row_ref);
+                }
                 if let Some(prefs) = weak.upgrade() {
                     let cur = prefs.config.values()["ocr-languages"]
                         .as_str()
@@ -827,8 +878,23 @@ impl Preferences {
 
         {
             let sync_fn = sync_ui.clone();
+            let add_row = append_lang_row;
+            let exp_ref = expander;
+            let hint_row_ref = hint_row;
+            let rows_ref = row_widgets;
             self.bind(&["ocr-languages"], true, move |values| {
                 let spec = values["ocr-languages"].as_str().unwrap_or("eng+chi_sim");
+                let new_codes: Vec<String> = tesseract::parse_language_codes(spec)
+                    .into_iter()
+                    .filter(|c| !rows_ref.borrow().iter().any(|item| item.code == *c))
+                    .collect();
+                if !new_codes.is_empty() {
+                    exp_ref.remove(&hint_row_ref);
+                    for code in new_codes {
+                        add_row(code);
+                    }
+                    exp_ref.add_row(&hint_row_ref);
+                }
                 sync_fn(spec);
             });
         }
