@@ -2,7 +2,6 @@ pub mod color;
 pub(crate) mod floating_bar;
 pub mod icons;
 pub mod inline_text;
-pub mod native_cursor;
 pub mod ocr_bar;
 pub mod popup;
 pub mod subbar;

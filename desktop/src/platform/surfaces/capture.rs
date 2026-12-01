@@ -19,6 +19,7 @@ pub struct CaptureOverlay {
     surfaces: Vec<Surface>,
     _group: gtk::WindowGroup,
     _backend: Backend,
+    _watch: LayoutWatch,
     signals: Rc<RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>>,
 }
 impl Drop for CaptureOverlay {
@@ -42,36 +43,24 @@ impl CaptureOverlay {
         }
         let backend = Backend::detect(display)?;
         let group = gtk::WindowGroup::new();
+        let cancelled: Rc<dyn Fn(Option<String>)> = Rc::new(cancelled);
+        let notify = cancelled.clone();
+        let watch = LayoutWatch::new(display, move || {
+            notify(Some(t("The monitor layout changed during capture")));
+        });
         let mut this = Self {
             surfaces: vec![],
             _group: group,
             _backend: backend.clone(),
+            _watch: watch,
             signals: Rc::new(RefCell::new(vec![])),
         };
-        let cancelled: Rc<dyn Fn(Option<String>)> = Rc::new(cancelled);
         let monitors = display.monitors();
         let rectangles = backend.capture_rectangles(outputs)?;
-        let notify = cancelled.clone();
-        let id = monitors.connect_items_changed(move |_, _, _, _| {
-            notify(Some(t("The monitor layout changed during capture")))
-        });
-        this.signals
-            .borrow_mut()
-            .push((monitors.clone().upcast(), id));
         let physical: Vec<_> = (0..monitors.n_items())
             .filter_map(|i| monitors.item(i).and_downcast::<gdk::Monitor>())
             .collect();
-        for monitor in &physical {
-            let notify = cancelled.clone();
-            let id = monitor.connect_notify_local(None, move |_, p| {
-                if matches!(p.name(), "geometry" | "scale" | "scale-factor") {
-                    notify(Some(t("The monitor layout changed during capture")));
-                }
-            });
-            this.signals
-                .borrow_mut()
-                .push((monitor.clone().upcast(), id));
-        }
+        let mut used_monitors = vec![false; physical.len()];
         for rect in rectangles {
             let window = gtk::Window::builder()
                 .title("Clivuu capture overlay")
@@ -95,7 +84,7 @@ impl CaptureOverlay {
                 root,
                 rect,
             });
-            let monitor = physical.iter().find(|m| {
+            let matches = |m: &gdk::Monitor| {
                 let r = m.geometry();
                 let overlap = intersect(
                     rect,
@@ -107,7 +96,16 @@ impl CaptureOverlay {
                     },
                 );
                 overlap.width > 0. && overlap.height > 0.
-            });
+            };
+            let monitor = physical
+                .iter()
+                .enumerate()
+                .find(|(idx, m)| !used_monitors[*idx] && matches(m))
+                .map(|(idx, m)| {
+                    used_monitors[idx] = true;
+                    m
+                })
+                .or_else(|| physical.iter().find(|m| matches(m)));
             backend.prepare_capture(
                 &window,
                 rect,

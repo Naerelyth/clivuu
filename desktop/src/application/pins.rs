@@ -107,7 +107,7 @@ pub struct Pins {
     hosts: RefCell<Option<Hosts>>,
     menu: RefCell<Option<Menu>>,
     display: gdk::Display,
-    gnome: bool,
+    focus_toggleable: bool,
     pool: Rc<TaskPool>,
     callback: Rc<dyn Fn(Event)>,
     drag: RefCell<Option<Drag>>,
@@ -174,7 +174,7 @@ impl Pins {
             hosts: RefCell::new(None),
             menu: RefCell::new(None),
             display: display.clone(),
-            gnome: crate::platform::env::is_gnome_x11_display(display),
+            focus_toggleable: crate::platform::surfaces::pins::supports_focus_toggle(display),
             pool,
             callback: Rc::new(callback),
             drag: RefCell::new(None),
@@ -1857,16 +1857,12 @@ impl Pins {
             width,
             height,
         };
-        let needs_scroll = hosts.surfaces[owner].uses_native_focus() || natural_height > height;
+        let overflows = natural_height > height;
         let scroll = gtk::ScrolledWindow::builder()
             .child(&box_)
             .overlay_scrolling(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(if needs_scroll {
-                gtk::PolicyType::Automatic
-            } else {
-                gtk::PolicyType::Never
-            })
+            .vscrollbar_policy(gtk::PolicyType::Never)
             .overflow(gtk::Overflow::Hidden)
             .css_classes(["clivuu-portable-menu-scroll"])
             .build();
@@ -1877,6 +1873,7 @@ impl Pins {
             rect,
             point,
             &scroll,
+            overflows,
             move |outside| {
                 if let Some(this) = weak.upgrade() {
                     this.close_menu();

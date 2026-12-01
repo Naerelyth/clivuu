@@ -1,4 +1,4 @@
-//! Explicit native-surface fallback; child text/tool cursors still take priority.
+//! Explicit native-surface cursor fallback; child text/tool cursors still take priority.
 use gtk::{gdk, prelude::*};
 
 pub fn apply_surface(widget: &impl IsA<gtk::Widget>) {
@@ -17,10 +17,6 @@ pub fn set_named(widget: &impl IsA<gtk::Widget>, name: &str) {
         widget.set_cursor_from_name(Some(name));
     }
     apply_surface(widget);
-}
-
-pub fn set_default(widget: &impl IsA<gtk::Widget>) {
-    set_named(widget, "default");
 }
 
 /// Popovers own separate GdkSurfaces, including during implicit button grabs.

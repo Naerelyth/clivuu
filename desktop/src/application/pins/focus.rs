@@ -3,7 +3,7 @@ use super::*;
 
 impl Pins {
     pub(super) fn keyboard_enabled(&self) -> bool {
-        !self.gnome || self.preferences.borrow().gnome_focus
+        !self.focus_toggleable || self.preferences.borrow().gnome_focus
     }
 
     pub(super) fn update_keyboard(&self) {
@@ -26,12 +26,8 @@ impl Pins {
         let rect = self.board.borrow().get(id).map(Pin::rect);
         let Some(rect) = rect else { return };
         let surface = &hosts.surfaces[output_owner(hosts, rect)];
-        if !surface.uses_native_focus() && !surface.window.is_active() {
-            if let Err(error) = surface.set_keyboard(true, true) {
-                eprintln!("{error}");
-                return;
-            }
-            surface.root.grab_focus();
+        if let Err(error) = surface.activate_focus() {
+            eprintln!("{error}");
         }
     }
 

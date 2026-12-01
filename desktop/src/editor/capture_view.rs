@@ -1023,7 +1023,7 @@ impl View {
             "default"
         };
         if self.root_cursor.replace(root_cursor) != root_cursor {
-            crate::ui::native_cursor::set_named(&root, root_cursor);
+            crate::platform::surfaces::cursor::set_named(&root, root_cursor);
             if unselected_cursor {
                 self.editor.scene().set_named_cursor(Some("crosshair"));
             } else if let Some(point) = selection.pointer {

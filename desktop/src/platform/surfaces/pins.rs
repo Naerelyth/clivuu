@@ -1,8 +1,8 @@
 //! Persistent pin-only input surfaces; outside-click menu surfaces are separate
 //! owners and are destroyed on dismissal, never merged into a pin input shape.
 use super::{
-    MenuWatch, PinRole,
-    backend::Backend,
+    MenuWatch, PinRole, PresentBarrier,
+    backend::{Backend, MenuKind},
     capture::{LayoutWatch, gdk_outputs},
 };
 use crate::ui::viewport::Viewport;
@@ -25,15 +25,41 @@ pub struct Surface {
     input: RefCell<cairo::Region>,
     clock: RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>,
 }
+/// Whether pin keyboard-focus toggling (`pin-gnome-focus`) applies on this display.
+pub fn supports_focus_toggle(display: &gdk::Display) -> bool {
+    crate::platform::env::is_gnome_x11_display(display)
+}
+
 impl Surface {
-    pub fn uses_native_focus(&self) -> bool {
-        self.backend.uses_native_focus()
+    pub(super) fn menu_kind(&self) -> MenuKind {
+        self.backend.menu_kind()
+    }
+
+    /// Explicitly request keyboard focus on backends that do not grant focus
+    /// automatically on click (X11/XWayland). Native layer-shell surfaces are a no-op.
+    pub fn activate_focus(&self) -> Result<(), String> {
+        if self.backend.needs_explicit_focus() && !self.window.is_active() {
+            self.set_keyboard(true, true)?;
+            self.root.grab_focus();
+        }
+        Ok(())
+    }
+
+    /// Wait for compositor presentation according to the surface backend's barrier semantics.
+    pub async fn wait_presented(
+        &self,
+        mode: PresentBarrier,
+        cancel: &gio::Cancellable,
+    ) -> Result<(), String> {
+        self.backend
+            .wait_presented(&self.window, mode, cancel)
+            .await
     }
 
     /// A monitor's scale may be estimated from rounded output geometry. Use the
     /// surface's configured scale for pixel-exact bitmap placement instead.
     pub async fn pixel_scale(&self, cancel: &gio::Cancellable) -> Result<f64, String> {
-        if self.backend.uses_native_focus() && !self.window.is_mapped() {
+        if self.backend.needs_map_scale_probe() && !self.window.is_mapped() {
             struct Probe<'a> {
                 window: &'a gtk::Window,
                 visible: bool,
@@ -92,11 +118,7 @@ impl Surface {
     fn apply_input(&self, force: bool) {
         if let Some(s) = self.window.surface() {
             let region = self.input.borrow();
-            if force && !self.uses_native_focus() {
-                let bust = cairo::Region::create_rectangle(&cairo::RectangleInt::new(-2, -2, 1, 1));
-                s.set_input_region(&bust);
-            }
-            s.set_input_region(&region);
+            self.backend.apply_input_region(&s, &region, force);
         }
     }
     pub fn set_input(&self, rects: impl IntoIterator<Item = Bounds>) {
@@ -122,9 +144,6 @@ impl Surface {
     }
     pub fn set_keyboard(&self, enabled: bool, focus: bool) -> Result<(), String> {
         let was = self.keyboard.replace(enabled);
-        if !self.uses_native_focus() {
-            self.window.set_focusable(enabled);
-        }
         if was == enabled && !focus {
             return Ok(());
         }
@@ -234,6 +253,11 @@ impl Hosts {
                         s.window.set_visible(false);
                         return;
                     }
+                    if !s.backend.needs_continuous_frame_timings() {
+                        s.fresh_frames.set(0);
+                        s.apply_input(false);
+                        return;
+                    }
                     s.fresh_frames.set(2);
                     s.apply_input(true);
                     s.backend.report_frame_timings(&s.window);
@@ -251,12 +275,6 @@ impl Hosts {
                                 } else if rem == 1 {
                                     s.fresh_frames.set(0);
                                     s.apply_input(false);
-                                    if s.uses_native_focus()
-                                        && let Some((clock, id)) = s.clock.borrow_mut().take()
-                                    {
-                                        clock.disconnect(id);
-                                        return;
-                                    }
                                 }
                                 s.backend.report_frame_timings(&s.window);
                             }

@@ -769,36 +769,6 @@ impl Board {
         }
     }
 }
-/// The extra transparent gutter prevents Mutter classifying an OR pin host as
-/// fullscreen. It changes the host only, never the image's size or origin.
-pub fn host_rect(monitor: Bounds, outputs: &[Output]) -> Bounds {
-    let limit = crate::capture::Selection::new(outputs.to_vec(), vec![], None)
-        .map(|s| s.limit)
-        .unwrap_or(monitor);
-    let mut gutter = 1.;
-    while outputs
-        .iter()
-        .map(|o| o.rect)
-        .chain([Bounds {
-            x: 0.,
-            y: 0.,
-            ..limit
-        }])
-        .any(|r| {
-            r.x == monitor.x
-                && r.y == monitor.y
-                && r.width == monitor.width + gutter
-                && r.height == monitor.height + gutter
-        })
-    {
-        gutter += 1.;
-    }
-    Bounds {
-        width: monitor.width + gutter,
-        height: monitor.height + gutter,
-        ..monitor
-    }
-}
 pub fn cursor(edge: [bool; 4]) -> &'static str {
     match edge {
         [true, true, _, _] | [false, false, true, true] => "nwse-resize",
@@ -881,15 +851,13 @@ mod tests {
         assert_eq!(p2.rect().x + p2.rect().width, 520.5);
     }
     #[test]
-    fn fullscreen_image_keeps_pixels_but_host_has_gutter() {
+    fn fullscreen_image_keeps_pixels_without_resizing() {
         let r = Bounds {
             x: 0.,
             y: 0.,
             width: 1280.,
             height: 800.,
         };
-        let outputs = [Output { rect: r, scale: 1. }];
-        assert_eq!(host_rect(r, &outputs).width, 1281.);
         let mut b = Board::default();
         let id = b.add(r).unwrap();
         assert_eq!(b.get(id).unwrap().rect(), r);

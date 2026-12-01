@@ -550,34 +550,13 @@ impl Controls {
     }
     /// Drain the visibility change at a session boundary, never per video frame.
     pub async fn settled(&self, cancel: &gio::Cancellable) -> Result<(), String> {
-        let surface = self.0.surface();
-        if let Some(clock) = surface
-            .window
-            .frame_clock()
-            .filter(|_| surface.window.is_mapped())
-        {
-            let (tx, rx) = async_channel::bounded(1);
-            let id = clock.connect_after_paint(move |_| {
-                let _ = tx.try_send(());
-            });
-            surface.window.queue_draw();
-            let result = glib::future_with_timeout(
-                Duration::from_millis(500),
-                gio::CancellableFuture::new(rx.recv(), cancel.clone()),
+        self.0
+            .surface()
+            .wait_presented(
+                crate::platform::surfaces::PresentBarrier::NextFrame { settle_ms: 40 },
+                cancel,
             )
-            .await;
-            clock.disconnect(id);
-            result
-                .map_err(|_| t("The desktop service is unavailable"))?
-                .map_err(|_| t("Operation cancelled"))?
-                .map_err(|_| t("Operation cancelled"))?;
-        }
-        gio::CancellableFuture::new(
-            glib::timeout_future(Duration::from_millis(40)),
-            cancel.clone(),
-        )
-        .await
-        .map_err(|_| t("Operation cancelled"))
+            .await
     }
 }
 impl Drop for Inner {

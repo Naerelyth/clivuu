@@ -1,7 +1,10 @@
 //! X11/XWayland surfaces and passive menu observation. No layer-shell calls.
-use super::{backend::Signals, runtime::Library};
-use clivuu_core::{annotation::Bounds, i18n::t};
-use gtk::{gdk, glib, glib::translate::*, prelude::*};
+use super::{
+    backend::{PaintWait, PresentBarrier, Signals},
+    runtime::Library,
+};
+use clivuu_core::{annotation::Bounds, capture::Output, i18n::t};
+use gtk::{cairo, gdk, gio, glib, glib::translate::*, prelude::*};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     ffi::{c_char, c_int, c_ulong, c_void},
@@ -10,6 +13,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 type Surface = *mut gdk::ffi::GdkSurface;
 
@@ -216,8 +220,13 @@ impl Backend {
             signals.borrow_mut().push((root.upcast(), cursor_id));
         }
         let api = self.clone();
-        let map_signals = signals.clone();
+        let active_paint: Rc<RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>> =
+            Rc::new(RefCell::new(None));
+        let map_paint = active_paint.clone();
         let map_id = window.connect_map(move |w| {
+            if let Some((old_clock, old_id)) = map_paint.borrow_mut().take() {
+                old_clock.disconnect(old_id);
+            }
             api.report_frame_timings(w);
             sync_window_cursor(w);
             // MapNotify precedes Mutter's XWayland/Wayland focus reconciliation.
@@ -237,9 +246,27 @@ impl Backend {
                     notify(Some(error));
                 }
             });
-            map_signals.borrow_mut().push((clock.upcast(), id));
+            map_paint.replace(Some((clock, id)));
         });
         signals.borrow_mut().push((window.clone().upcast(), map_id));
+        let unmap_paint = active_paint.clone();
+        let unmap_id = window.connect_unmap(move |_| {
+            if let Some((old_clock, old_id)) = unmap_paint.borrow_mut().take() {
+                old_clock.disconnect(old_id);
+            }
+        });
+        signals
+            .borrow_mut()
+            .push((window.clone().upcast(), unmap_id));
+        let destroy_paint = active_paint;
+        let destroy_id = window.connect_destroy(move |_| {
+            if let Some((old_clock, old_id)) = destroy_paint.borrow_mut().take() {
+                old_clock.disconnect(old_id);
+            }
+        });
+        signals
+            .borrow_mut()
+            .push((window.clone().upcast(), destroy_id));
         Ok(())
     }
     pub fn report_frame_timings(&self, window: &gtk::Window) {
@@ -324,6 +351,115 @@ impl Backend {
             clivuu_x11::configure(xid, x, y, w, h)
         }
     }
+    pub fn apply_input_region(surface: &gdk::Surface, region: &cairo::Region, force: bool) {
+        if force {
+            let bust = cairo::Region::create_rectangle(&cairo::RectangleInt::new(-2, -2, 1, 1));
+            surface.set_input_region(&bust);
+        }
+        surface.set_input_region(region);
+    }
+}
+
+/// The extra transparent gutter prevents Mutter classifying an X11 OR pin host as
+/// fullscreen. It changes the host only, never the image's size or origin.
+pub(super) fn host_rect(monitor: Bounds, outputs: &[Output]) -> Bounds {
+    let limit = clivuu_core::capture::Selection::new(outputs.to_vec(), vec![], None)
+        .map(|s| s.limit)
+        .unwrap_or(monitor);
+    let mut gutter = 1.;
+    while outputs
+        .iter()
+        .map(|o| o.rect)
+        .chain([Bounds {
+            x: 0.,
+            y: 0.,
+            ..limit
+        }])
+        .any(|r| {
+            r.x == monitor.x
+                && r.y == monitor.y
+                && r.width == monitor.width + gutter
+                && r.height == monitor.height + gutter
+        })
+    {
+        gutter += 1.;
+    }
+    Bounds {
+        width: monitor.width + gutter,
+        height: monitor.height + gutter,
+        ..monitor
+    }
+}
+
+pub(super) async fn wait_presented(
+    window: &gtk::Window,
+    mode: PresentBarrier,
+    cancel: &gio::Cancellable,
+) -> Result<(), String> {
+    match mode {
+        PresentBarrier::Composited => {
+            let clock = window
+                .frame_clock()
+                .ok_or_else(|| t("The desktop service is unavailable"))?;
+            let (tx, rx) = async_channel::bounded(1);
+            let wait = PaintWait::new(clock, move |c| {
+                let _ = tx.try_send(c.frame_counter());
+            });
+            window.queue_draw();
+            let submitted = glib::future_with_timeout(
+                Duration::from_secs(2),
+                gio::CancellableFuture::new(rx.recv(), cancel.clone()),
+            )
+            .await
+            .map_err(|_| t("The capture stream timed out"))?
+            .map_err(|_| t("Operation cancelled"))?
+            .map_err(|_| t("Operation cancelled"))?;
+            // Flush X11 changes before starting a reader for the new layout.
+            gtk::prelude::WidgetExt::display(window).sync();
+            // Cross the next frame boundary as well: submitting to XWayland and
+            // presenting that buffer in the compositor are separate operations.
+            window.queue_draw();
+            let counter = glib::future_with_timeout(
+                Duration::from_secs(2),
+                gio::CancellableFuture::new(
+                    async {
+                        loop {
+                            let counter = rx.recv().await.map_err(|_| t("Operation cancelled"))?;
+                            if counter > submitted {
+                                return Ok::<_, String>(counter);
+                            }
+                        }
+                    },
+                    cancel.clone(),
+                ),
+            )
+            .await
+            .map_err(|_| t("The capture stream timed out"))?
+            .map_err(|_| t("Operation cancelled"))??;
+            glib::future_with_timeout(
+                Duration::from_secs(2),
+                gio::CancellableFuture::new(
+                    async {
+                        while !wait
+                            .clock()
+                            .timings(counter)
+                            .is_some_and(|t| t.is_complete())
+                        {
+                            glib::timeout_future(Duration::from_millis(2)).await;
+                        }
+                    },
+                    cancel.clone(),
+                ),
+            )
+            .await
+            .map_err(|_| t("The capture stream timed out"))?
+            .map_err(|_| t("Operation cancelled"))?;
+            Ok(())
+        }
+        PresentBarrier::NextFrame { settle_ms } => {
+            super::backend::wait_next_frame(window, settle_ms, cancel).await
+        }
+    }
 }
 
 /// A passive observer owns no grabs and cancels all queued work on dismissal.
@@ -364,4 +500,21 @@ pub(super) fn watch_menu(dismiss: impl Fn() + 'static) -> MenuWatch {
         }
     });
     MenuWatch(stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn x11_host_rect_adds_gutter_to_avoid_fullscreen_classification() {
+        let r = Bounds {
+            x: 0.,
+            y: 0.,
+            width: 1280.,
+            height: 800.,
+        };
+        let outputs = [Output { rect: r, scale: 1. }];
+        assert_eq!(host_rect(r, &outputs).width, 1281.);
+        assert_eq!(host_rect(r, &outputs).height, 801.);
+    }
 }

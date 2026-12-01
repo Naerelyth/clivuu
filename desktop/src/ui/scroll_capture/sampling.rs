@@ -1,17 +1,8 @@
 //! Presentation barriers for starting capture and the final clean still.
 //! Never conceal the HUD in the live sampling loop.
 use super::*;
-struct PaintWait {
-    clock: gdk::FrameClock,
-    signal: Option<glib::SignalHandlerId>,
-}
-impl Drop for PaintWait {
-    fn drop(&mut self) {
-        if let Some(signal) = self.signal.take() {
-            self.clock.disconnect(signal);
-        }
-    }
-}
+use crate::platform::surfaces::PresentBarrier;
+
 impl Controls {
     pub async fn prepare_start(&self) -> Result<(), String> {
         self.present_changes().await?;
@@ -59,46 +50,9 @@ impl Controls {
     }
     /// Wait for presentation without changing any visible widget.
     pub async fn present_changes(&self) -> Result<(), String> {
-        let surface = self.inner.surface();
-        let clock = surface
-            .window
-            .frame_clock()
-            .ok_or_else(|| t("The desktop service is unavailable"))?;
-        let (tx, rx) = async_channel::bounded(1);
-        let signal = clock.connect_after_paint(move |clock| {
-            let _ = tx.try_send(clock.frame_counter());
-        });
-        let wait = PaintWait {
-            clock,
-            signal: Some(signal),
-        };
-        surface.window.queue_draw();
-        let submitted = glib::future_with_timeout(std::time::Duration::from_secs(2), rx.recv())
+        self.inner
+            .surface()
+            .wait_presented(PresentBarrier::Composited, &gtk::gio::Cancellable::new())
             .await
-            .map_err(|_| t("The capture stream timed out"))?
-            .map_err(|_| t("Operation cancelled"))?;
-        // Flush X11 changes before starting a reader for the new layout.
-        gtk::prelude::WidgetExt::display(&surface.window).sync();
-        // Cross the next frame boundary as well: submitting to XWayland and
-        // presenting that buffer in the compositor are separate operations.
-        surface.window.queue_draw();
-        let counter = glib::future_with_timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                let counter = rx.recv().await.map_err(|_| t("Operation cancelled"))?;
-                if counter > submitted {
-                    return Ok::<_, String>(counter);
-                }
-            }
-        })
-        .await
-        .map_err(|_| t("The capture stream timed out"))??;
-        glib::future_with_timeout(std::time::Duration::from_secs(2), async {
-            while !wait.clock.timings(counter).is_some_and(|t| t.is_complete()) {
-                glib::timeout_future(std::time::Duration::from_millis(2)).await;
-            }
-        })
-        .await
-        .map_err(|_| t("The capture stream timed out"))?;
-        Ok(())
     }
 }

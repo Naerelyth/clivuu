@@ -1,8 +1,14 @@
 //! Native Wayland layers. No Xlib, XWayland focus repair or global input polling.
-use super::{backend::PinRole, runtime::Library};
+use super::{
+    backend::{PaintWait, PinRole, PresentBarrier},
+    runtime::Library,
+};
 use clivuu_core::i18n::t;
-use gtk::{gdk, glib::translate::*};
-use std::ffi::{CStr, c_char, c_int};
+use gtk::{cairo, gdk, gio, glib, glib::translate::*, prelude::*};
+use std::{
+    ffi::{CStr, c_char, c_int},
+    time::Duration,
+};
 type Window = *mut gtk::ffi::GtkWindow;
 #[derive(Clone, Copy)]
 #[repr(i32)]
@@ -96,16 +102,7 @@ impl Backend {
         } else {
             Keyboard::None
         };
-        self.setup(
-            window,
-            monitor,
-            if role == PinRole::Menu {
-                c"clivuu-pin-menu"
-            } else {
-                c"clivuu-pins"
-            },
-            keyboard,
-        );
+        self.setup(window, monitor, c"clivuu-pins", keyboard);
         Ok(())
     }
     pub fn edit(&self, window: &gtk::Window, role: PinRole, enabled: bool) {
@@ -120,6 +117,58 @@ impl Backend {
                     Keyboard::None
                 },
             );
+        }
+    }
+    pub fn apply_input_region(surface: &gdk::Surface, region: &cairo::Region) {
+        surface.set_input_region(region);
+    }
+}
+
+pub(super) async fn wait_presented(
+    window: &gtk::Window,
+    mode: PresentBarrier,
+    cancel: &gio::Cancellable,
+) -> Result<(), String> {
+    match mode {
+        PresentBarrier::Composited => {
+            let clock = window
+                .frame_clock()
+                .ok_or_else(|| t("The desktop service is unavailable"))?;
+            let (tx, rx) = async_channel::bounded(1);
+            let wait = PaintWait::new(clock, move |c| {
+                let _ = tx.try_send(c.frame_counter());
+            });
+            window.queue_draw();
+            let counter = glib::future_with_timeout(
+                Duration::from_secs(2),
+                gio::CancellableFuture::new(rx.recv(), cancel.clone()),
+            )
+            .await
+            .map_err(|_| t("The capture stream timed out"))?
+            .map_err(|_| t("Operation cancelled"))?
+            .map_err(|_| t("Operation cancelled"))?;
+            glib::future_with_timeout(
+                Duration::from_secs(2),
+                gio::CancellableFuture::new(
+                    async {
+                        while !wait
+                            .clock()
+                            .timings(counter)
+                            .is_some_and(|t| t.is_complete())
+                        {
+                            glib::timeout_future(Duration::from_millis(2)).await;
+                        }
+                    },
+                    cancel.clone(),
+                ),
+            )
+            .await
+            .map_err(|_| t("The capture stream timed out"))?
+            .map_err(|_| t("Operation cancelled"))?;
+            Ok(())
+        }
+        PresentBarrier::NextFrame { settle_ms } => {
+            super::backend::wait_next_frame(window, settle_ms, cancel).await
         }
     }
 }
