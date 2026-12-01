@@ -262,11 +262,14 @@ impl Preferences {
         let weak = Rc::downgrade(self);
         let controls = [first.downgrade(), second.downgrade(), trigger.downgrade()];
         let available = triggers.clone();
+        let extra_modifiers = Rc::new(std::cell::Cell::new(0u8));
+        let extra_commit = extra_modifiers.clone();
         let commit = Rc::new(move || {
             if let Some(this) = weak.upgrade()
                 && !this.updating.get()
                 && let [Some(first), Some(second), Some(trigger)] =
                     controls.each_ref().map(glib::WeakRef::upgrade)
+                && let Some(&selected_trigger) = available.get(trigger.selected() as usize)
             {
                 let modifier = |index: u32| {
                     mouse::MODIFIERS
@@ -274,8 +277,10 @@ impl Preferences {
                         .map_or(0, |m| m.1)
                 };
                 let binding = MouseBinding {
-                    modifiers: modifier(first.selected()) | modifier(second.selected()),
-                    trigger: available[trigger.selected() as usize],
+                    modifiers: modifier(first.selected())
+                        | modifier(second.selected())
+                        | extra_commit.get(),
+                    trigger: selected_trigger,
                 };
                 this.change(action.key(), json!(binding.encode()));
             }
@@ -314,10 +319,15 @@ impl Preferences {
                 .iter()
                 .enumerate()
                 .filter(|(_, m)| binding.modifiers & m.1 != 0)
-                .map(|(i, _)| i as u32 + 1)
+                .map(|(i, m)| (i as u32 + 1, m.1))
                 .collect::<Vec<_>>();
-            first.set_selected(selected.first().copied().unwrap_or(0));
-            second.set_selected(selected.get(1).copied().unwrap_or(0));
+            first.set_selected(selected.first().map_or(0, |(i, _)| *i));
+            second.set_selected(selected.get(1).map_or(0, |(i, _)| *i));
+            let overflow_bits = selected
+                .iter()
+                .skip(2)
+                .fold(0u8, |acc, (_, bit)| acc | *bit);
+            extra_modifiers.set(overflow_bits);
             trigger.set_selected(
                 triggers
                     .iter()

@@ -16,6 +16,7 @@ pub enum CursorStyle {
     Mosaic,
     Eraser,
 }
+#[derive(Clone, PartialEq)]
 pub struct ToolCursor {
     pub radius: f64,
     pub color: gdk::RGBA,
@@ -24,8 +25,14 @@ pub struct ToolCursor {
 }
 impl ToolCursor {
     pub fn for_editor(editor: &EditorController, point: Point) -> Option<Self> {
+        Self::for_editor_with_cursor(editor, editor.cursor(point))
+    }
+    pub fn for_editor_with_cursor(
+        editor: &EditorController,
+        hit_cursor: Option<&'static str>,
+    ) -> Option<Self> {
         // Actual move/resize/rotation targets take precedence over drawing.
-        if editor.cursor(point).is_some() {
+        if hit_cursor.is_some() {
             return None;
         }
         let kind = editor.tool().kind()?;

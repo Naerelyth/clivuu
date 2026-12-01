@@ -1105,10 +1105,7 @@ impl View {
         let Some(root) = self.root.upgrade() else {
             return;
         };
-        let can_show = self.document.alt.get() != 0
-            || (self.document.auto_lens_visible()
-                && !self.pointer_over_ui.get()
-                && !self.editor.options().has_popup());
+        let can_show = self.document.lens_visible();
         let selection = self.document.selection.borrow();
         let visible = can_show
             && selection.pointer.is_some_and(|p| {

@@ -493,7 +493,9 @@ impl Controls {
         i.time.set_label(&format!(
             "{} / {}",
             recording::elapsed_label(Duration::from_nanos(position.saturating_sub(edit.start_ns))),
-            recording::elapsed_label(Duration::from_nanos(edit.end_ns - edit.start_ns))
+            recording::elapsed_label(Duration::from_nanos(
+                edit.end_ns.saturating_sub(edit.start_ns)
+            ))
         ));
         i.play_icons
             .set_visible_child_name(if playing { "pause" } else { "play" });
@@ -625,8 +627,11 @@ impl Inner {
             return;
         }
         let surface = self.surface();
-        self.scroller
-            .set_max_content_width((surface.rect.width as i32 - 24).clamp(1, 1000));
+        super::floating_bar::sync_scroller_width(
+            &self.scroller,
+            &self.controls,
+            (surface.rect.width as i32 - 24).clamp(1, 1000),
+        );
         let width = self.bar.measure(gtk::Orientation::Horizontal, -1).1 as f64;
         let height = self.bar.measure(gtk::Orientation::Vertical, width as i32).1 as f64;
         let panels = layout::selection(
@@ -973,25 +978,50 @@ impl Inner {
                     };
                     let mut edit = i.edit.borrow().clone();
                     let src = i.source;
-                    let x = ((r.x - src.x) / src.width * i.info.width as f64)
-                        .round()
-                        .clamp(0., (i.info.width - 1) as f64) as u32;
-                    let y = ((r.y - src.y) / src.height * i.info.height as f64)
-                        .round()
-                        .clamp(0., (i.info.height - 1) as f64) as u32;
-                    let right = ((r.x + r.width - src.x) / src.width * i.info.width as f64)
-                        .round()
-                        .clamp((x + 1) as f64, i.info.width as f64)
-                        as u32;
-                    let bottom = ((r.y + r.height - src.y) / src.height * i.info.height as f64)
-                        .round()
-                        .clamp((y + 1) as f64, i.info.height as f64)
-                        as u32;
+                    if i.info.width == 0
+                        || i.info.height == 0
+                        || !src.width.is_finite()
+                        || !src.height.is_finite()
+                        || src.width <= 0.
+                        || src.height <= 0.
+                    {
+                        return;
+                    }
+                    let max_x = i.info.width.saturating_sub(1);
+                    let max_y = i.info.height.saturating_sub(1);
+                    let raw_x = ((r.x - src.x) / src.width * i.info.width as f64).round();
+                    let raw_y = ((r.y - src.y) / src.height * i.info.height as f64).round();
+                    let x = if raw_x.is_finite() {
+                        raw_x.clamp(0., max_x as f64) as u32
+                    } else {
+                        0
+                    };
+                    let y = if raw_y.is_finite() {
+                        raw_y.clamp(0., max_y as f64) as u32
+                    } else {
+                        0
+                    };
+                    let raw_right =
+                        ((r.x + r.width - src.x) / src.width * i.info.width as f64).round();
+                    let raw_bottom =
+                        ((r.y + r.height - src.y) / src.height * i.info.height as f64).round();
+                    let min_right = (x + 1).min(i.info.width);
+                    let min_bottom = (y + 1).min(i.info.height);
+                    let right = if raw_right.is_finite() {
+                        raw_right.clamp(min_right as f64, i.info.width as f64) as u32
+                    } else {
+                        i.info.width
+                    };
+                    let bottom = if raw_bottom.is_finite() {
+                        raw_bottom.clamp(min_bottom as f64, i.info.height as f64) as u32
+                    } else {
+                        i.info.height
+                    };
                     edit.crop = recording::Crop {
                         x,
                         y,
-                        width: right - x,
-                        height: bottom - y,
+                        width: right.saturating_sub(x).max(1),
+                        height: bottom.saturating_sub(y).max(1),
                     };
                     (i.emit)(Command::Edit(edit));
                 }

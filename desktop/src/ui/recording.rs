@@ -59,6 +59,7 @@ struct Inner {
     audio: AudioAvailability,
     panel: gtk::Box,
     scroller: gtk::ScrolledWindow,
+    row: gtk::Box,
     time: gtk::Label,
     hint: gtk::Label,
     start: gtk::Button,
@@ -270,6 +271,7 @@ impl Controls {
             audio,
             panel,
             scroller,
+            row,
             time,
             hint,
             start,
@@ -728,6 +730,11 @@ impl Inner {
             ),
         };
         self.hint.set_label(&description);
+        super::floating_bar::sync_scroller_width(
+            &self.scroller,
+            &self.row,
+            (surface.rect.width as i32 - 24).clamp(1, 1000),
+        );
         let panels = layout::selection(
             rect,
             surface.rect,
@@ -763,11 +770,6 @@ impl Inner {
             .set_child_size(&self.hint, Some((hint.width as i32, hint.height as i32)));
         self.hint
             .set_visible(!phase.captures() || !overlaps(hint, rect));
-        // Ready-state popups receive keyboard input, active recording leaves
-        // keyboard focus with the application being demonstrated.
-        if let Err(error) = surface.set_keyboard(editable, false) {
-            eprintln!("{error}");
-        }
         self.popup.set_viewport(Bounds {
             x: 0.,
             y: 0.,

@@ -351,15 +351,11 @@ fn contours(
         }
     }
 }
-fn text(snapshot: &gtk::Snapshot, mark: &Mark, context: &pango::Context) {
+fn text_local(snapshot: &gtk::Snapshot, mark: &Mark, context: &pango::Context) {
     let b = mark.bounds(1.);
     let [cx, cy] = b.center();
-    let t = mark.transform();
     let p = mark.points[0];
     snapshot.save();
-    snapshot.translate(&graphene::Point::new((cx + t.x) as f32, (cy + t.y) as f32));
-    snapshot.rotate((t.angle * 180. / PI) as f32);
-    snapshot.scale(t.sx as f32, t.sy as f32);
     snapshot.translate(&graphene::Point::new(
         (p[0] - cx) as f32,
         (p[1] - cy) as f32,
@@ -392,15 +388,57 @@ fn text(snapshot: &gtk::Snapshot, mark: &Mark, context: &pango::Context) {
     snapshot.pop();
     snapshot.restore();
 }
+
+fn transform_pivot(mark: &Mark) -> Option<[f64; 2]> {
+    match mark.kind {
+        Kind::Text => Some(mark.bounds(1.).center()),
+        Kind::Sequence => mark.points.first().copied(),
+        _ => None,
+    }
+}
+
+fn wrap_local_transform(mark: &Mark, local: Option<&gsk::RenderNode>) -> Option<gsk::RenderNode> {
+    let local = local?;
+    let [px, py] = transform_pivot(mark)?;
+    let t = mark.transform();
+    let snapshot = gtk::Snapshot::new();
+    snapshot.translate(&graphene::Point::new((px + t.x) as f32, (py + t.y) as f32));
+    snapshot.rotate((t.angle * 180. / PI) as f32);
+    snapshot.scale(t.sx as f32, t.sy as f32);
+    snapshot.append_node(local);
+    snapshot.to_node()
+}
+
+fn local_node(mark: &Mark, context: &pango::Context) -> Option<gsk::RenderNode> {
+    let snapshot = gtk::Snapshot::new();
+    match mark.kind {
+        Kind::Sequence => sequence::draw_local(&snapshot, mark, context),
+        Kind::Text => text_local(&snapshot, mark, context),
+        _ => return None,
+    }
+    snapshot.to_node()
+}
+
+pub fn preview_node(
+    mark: &Mark,
+    context: &pango::Context,
+    mosaics: &MosaicTextures,
+) -> Option<gsk::RenderNode> {
+    mark_node(mark, context, mosaics)
+}
+
 fn mark_node(
     mark: &Mark,
     context: &pango::Context,
     mosaics: &MosaicTextures,
 ) -> Option<gsk::RenderNode> {
+    if matches!(mark.kind, Kind::Text | Kind::Sequence) {
+        let local = local_node(mark, context);
+        return wrap_local_transform(mark, local.as_ref());
+    }
     let snapshot = gtk::Snapshot::new();
     match mark.kind {
-        Kind::Sequence => sequence::draw(&snapshot, mark, context),
-        Kind::Text => text(&snapshot, mark, context),
+        Kind::Sequence | Kind::Text => unreachable!(),
         Kind::Arrow => arrow(&snapshot, mark),
         Kind::Eraser if mark.style.fill == Fill::Stroke && mark.points.len() == 1 => {
             let p = mark.map_point(mark.points[0], 1., false);
@@ -491,6 +529,7 @@ fn mark_node(
 }
 struct CachedMark {
     mark: Mark,
+    local_node: Option<gsk::RenderNode>,
     node: Option<gsk::RenderNode>,
     mosaic_revision: u64,
 }
@@ -611,21 +650,43 @@ impl AnnotationNodes {
         let mut changed = false;
         for (i, mark) in marks.into_iter().enumerate() {
             count = i + 1;
-            let unchanged = self.cache.get(i).is_some_and(|c| {
+            let local_same = self.cache.get(i).is_some_and(|c| {
                 c.mark.kind == mark.kind
                     && (mark.kind != Kind::Mosaic || c.mosaic_revision == self.mosaic_revision)
                     && Arc::ptr_eq(&c.mark.points, &mark.points)
                     && c.mark.style == mark.style
-                    && c.mark.transform == mark.transform
                     && c.mark.text == mark.text
                     && c.mark.text_size == mark.text_size
             });
-            if !unchanged {
+            let transform_same = local_same && self.cache[i].mark.transform == mark.transform;
+            if !transform_same {
                 changed = true;
-                let entry = CachedMark {
-                    mark: mark.clone(),
-                    node: mark_node(mark, context, mosaics),
-                    mosaic_revision: self.mosaic_revision,
+                let entry = if local_same && matches!(mark.kind, Kind::Text | Kind::Sequence) {
+                    // Reuse cached Pango/glyph/badge local node across move/rotate/scale drags.
+                    let local = self.cache[i].local_node.clone();
+                    let node = wrap_local_transform(mark, local.as_ref());
+                    CachedMark {
+                        mark: mark.clone(),
+                        local_node: local,
+                        node,
+                        mosaic_revision: self.mosaic_revision,
+                    }
+                } else if matches!(mark.kind, Kind::Text | Kind::Sequence) {
+                    let local = local_node(mark, context);
+                    let node = wrap_local_transform(mark, local.as_ref());
+                    CachedMark {
+                        mark: mark.clone(),
+                        local_node: local,
+                        node,
+                        mosaic_revision: self.mosaic_revision,
+                    }
+                } else {
+                    CachedMark {
+                        mark: mark.clone(),
+                        local_node: None,
+                        node: mark_node(mark, context, mosaics),
+                        mosaic_revision: self.mosaic_revision,
+                    }
                 };
                 if i < self.cache.len() {
                     self.cache[i] = entry;

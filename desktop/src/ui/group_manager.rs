@@ -35,6 +35,7 @@ pub struct GroupWindows {
     config: Rc<Configuration>,
     theme: gtk::CssProvider,
     theme_installed: Cell<bool>,
+    applying_style: Cell<bool>,
     theme_subscription: RefCell<Option<(adw::StyleManager, glib::SignalHandlerId)>>,
     config_subscription: RefCell<Option<Subscription>>,
     snapshot: RefCell<Snapshot>,
@@ -79,6 +80,7 @@ impl GroupWindows {
             config,
             theme,
             theme_installed: Cell::new(installed),
+            applying_style: Cell::new(false),
             theme_subscription: RefCell::new(None),
             config_subscription: RefCell::new(None),
             snapshot: RefCell::new(Snapshot::default()),
@@ -108,16 +110,20 @@ impl GroupWindows {
     }
 
     fn apply_style(&self, values: &Values) {
-        let dark = match values["theme"].as_str() {
-            Some("dark") => true,
-            Some("light") => false,
-            _ => adw::StyleManager::default().is_dark(),
-        };
-        adw::StyleManager::default().set_color_scheme(match values["theme"].as_str() {
+        if self.applying_style.replace(true) {
+            return;
+        }
+        let manager = adw::StyleManager::default();
+        manager.set_color_scheme(match values["theme"].as_str() {
             Some("dark") => adw::ColorScheme::ForceDark,
             Some("light") => adw::ColorScheme::ForceLight,
             _ => adw::ColorScheme::Default,
         });
+        let dark = match values["theme"].as_str() {
+            Some("dark") => true,
+            Some("light") => false,
+            _ => manager.is_dark(),
+        };
         let accent = values["accent-color"]
             .as_str()
             .unwrap_or(super::color::DEFAULT_ACCENT);
@@ -132,6 +138,7 @@ impl GroupWindows {
              \n.clivuu-group-error { background: transparent; color: @error_color; font-size: 12px; }",
         );
         self.theme.load_from_string(&css);
+        self.applying_style.set(false);
     }
 
     pub fn present(self: &Rc<Self>, mode: Mode) {
@@ -1076,11 +1083,14 @@ impl ManageView {
         self.updating.set(true);
         self.snapshot.replace(snap.clone());
         let current_sel = self.selected_group.borrow().clone();
-        let valid_sel = if snap.groups.iter().any(|g| g.name == current_sel) {
+        let same_group = snap.groups.iter().any(|g| g.name == current_sel);
+        let valid_sel = if same_group {
             current_sel
         } else {
             snap.current.clone()
         };
+        let preserve_edit =
+            same_group && (self.name_entry.has_focus() || self.apply_btn.is_sensitive());
         self.selected_group.replace(valid_sel.clone());
 
         while let Some(child) = self.list.first_child() {
@@ -1132,10 +1142,14 @@ impl ManageView {
         }
         self.remove_empty_btn.set_sensitive(snap.has_empty);
         self.updating.set(false);
-        self.populate_details();
+        self.populate_details_with_edit(preserve_edit);
     }
 
     fn populate_details(&self) {
+        self.populate_details_with_edit(false);
+    }
+
+    fn populate_details_with_edit(&self, preserve_edit: bool) {
         self.updating.set(true);
         let snap = self.snapshot.borrow();
         let selected_name = self.selected_group.borrow().clone();
@@ -1153,15 +1167,17 @@ impl ManageView {
         self.move_down_btn
             .set_sensitive(idx + 1 < snap.groups.len());
 
-        self.name_entry.set_text(&g.display_name);
         self.name_entry.set_sensitive(!g.default);
         let default_desc = g.default.then(|| {
             t("The default pin group name is fixed, while its color tag can still be customized")
         });
         self.name_group.set_description(default_desc.as_deref());
-        self.colors.set_value(g.color.as_deref());
-        self.error_label.set_visible(false);
-        self.apply_btn.set_sensitive(false);
+        if !preserve_edit {
+            self.name_entry.set_text(&g.display_name);
+            self.colors.set_value(g.color.as_deref());
+            self.error_label.set_visible(false);
+            self.apply_btn.set_sensitive(false);
+        }
 
         self.active_row.set_subtitle(&if g.current {
             t("Currently displayed on screen")

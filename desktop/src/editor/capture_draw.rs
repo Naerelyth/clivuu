@@ -126,8 +126,10 @@ pub fn resize_margin(style: &CaptureStyle, base: f64) -> f64 {
 }
 type AnchorKey = (u32, u32, [u32; 4], [u32; 4]);
 thread_local! {
-    static ANCHOR_NODE: std::cell::RefCell<Option<(AnchorKey, gsk::RenderNode)>> =
-        const { std::cell::RefCell::new(None) };
+    static ANCHOR_NODES: std::cell::RefCell<Vec<(AnchorKey, gsk::RenderNode)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static LENS_MONO_FONT: pango::FontDescription = pango::FontDescription::from_string("Monospace 10");
+    static LENS_HINT_FONT: pango::FontDescription = pango::FontDescription::from_string("Sans 9");
 }
 fn rgba_bits(c: &gdk::RGBA) -> [u32; 4] {
     [
@@ -144,11 +146,11 @@ fn anchor_node(radius: f32, scale: f32, style: &CaptureStyle) -> Option<gsk::Ren
         rgba_bits(&style.accent),
         rgba_bits(&style.anchor),
     );
-    if let Some(found) = ANCHOR_NODE.with(|cache| {
+    if let Some(found) = ANCHOR_NODES.with(|cache| {
         cache
             .borrow()
-            .as_ref()
-            .filter(|(k, _)| *k == key)
+            .iter()
+            .find(|(k, _)| *k == key)
             .map(|(_, node)| node.clone())
     }) {
         return Some(found);
@@ -161,8 +163,12 @@ fn anchor_node(radius: f32, scale: f32, style: &CaptureStyle) -> Option<gsk::Ren
     snap.append_fill(&path, gsk::FillRule::Winding, &style.accent);
     snap.append_stroke(&path, &stroke, &style.anchor);
     let node = snap.to_node()?;
-    ANCHOR_NODE.with(|cache| {
-        cache.replace(Some((key, node.clone())));
+    ANCHOR_NODES.with(|cache| {
+        let mut entries = cache.borrow_mut();
+        if entries.len() >= 4 {
+            entries.remove(0);
+        }
+        entries.push((key, node.clone()));
     });
     Some(node)
 }
@@ -327,9 +333,13 @@ pub fn backdrop(
     backdrop_base(s, image, selection, style, viewport);
     overlay(s, selection, style, [viewport.x, viewport.y], viewport);
 }
-fn label(s: &gtk::Snapshot, context: &pango::Context, text: &str, y: f32, font: &str) {
+fn label(s: &gtk::Snapshot, context: &pango::Context, text: &str, y: f32, monospace: bool) {
     let layout = pango::Layout::new(context);
-    layout.set_font_description(Some(&pango::FontDescription::from_string(font)));
+    if monospace {
+        LENS_MONO_FONT.with(|font| layout.set_font_description(Some(font)));
+    } else {
+        LENS_HINT_FONT.with(|font| layout.set_font_description(Some(font)));
+    }
     layout.set_text(text);
     let (width, _) = layout.pixel_size();
     s.save();
@@ -385,16 +395,15 @@ pub fn lens(
     if style.magnifier_mask {
         mask(s, pixel_rect, canvas, &style.mask);
     }
-    let border_width =
-        10. * style.border_width * f64::from(image.pixels.width()) / selection.limit.width;
+    let sx = f64::from(image.pixels.width()) / selection.limit.width;
+    let sy = f64::from(image.pixels.height()) / selection.limit.height;
+    let border_width = 10. * style.border_width * sx;
     if style.magnifier_border {
         outline(s, pixel_rect, border_width, &style.accent);
     }
     if selection.selected && style.magnifier_anchors {
-        scaled_anchors(s, pixel_rect, border_width, style, 10.);
+        scaled_anchors(s, pixel_rect, border_width, style, (10. * sx) as f32);
     }
-    let sx = f64::from(image.pixels.width()) / selection.limit.width;
-    let sy = f64::from(image.pixels.height()) / selection.limit.height;
     auxiliary(
         s,
         selection,
@@ -408,9 +417,23 @@ pub fn lens(
     );
     // Always restore the sampled cell after mask, frame and anchors. The
     // centre swatch/crosshair identifies that exact included source pixel.
-    s.push_clip(&graphene::Rect::new(87., 67., 10., 10.));
-    s.append_scaled_texture(&image.texture, gsk::ScalingFilter::Nearest, &image_rect);
-    s.pop();
+    let p = image.pixels.get_pixel(px, py);
+    let color = gdk::RGBA::new(
+        f32::from(p[0]) / 255.,
+        f32::from(p[1]) / 255.,
+        f32::from(p[2]) / 255.,
+        1.,
+    );
+    fill(
+        s,
+        Bounds {
+            x: 87.,
+            y: 67.,
+            width: 10.,
+            height: 10.,
+        },
+        &color,
+    );
     let mut ink = style.accent;
     ink.set_alpha(0.35);
     for r in [
@@ -485,14 +508,7 @@ pub fn lens(
         context,
         &format!("({}, {})", coordinate(x), coordinate(y)),
         146.,
-        "Monospace 10",
-    );
-    let p = image.pixels.get_pixel(px, py);
-    let color = gdk::RGBA::new(
-        f32::from(p[0]) / 255.,
-        f32::from(p[1]) / 255.,
-        f32::from(p[2]) / 255.,
-        1.,
+        true,
     );
     fill(
         s,
@@ -516,10 +532,10 @@ pub fn lens(
             format!("{}, {}, {}", p[0], p[1], p[2])
         },
         170.,
-        "Monospace 10",
+        true,
     );
-    label(s, context, &t("C: copy color"), 195., "Sans 9");
-    label(s, context, &t("Shift: RGB / HEX"), 214., "Sans 9");
+    label(s, context, &t("C: copy color"), 195., false);
+    label(s, context, &t("Shift: RGB / HEX"), 214., false);
 }
 
 #[cfg(test)]

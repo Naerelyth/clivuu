@@ -724,7 +724,7 @@ impl Subbar {
                 .propagation_phase(gtk::PropagationPhase::Bubble)
                 .build();
             bubble_keys.connect_key_pressed(move |_, key, _, _| {
-                if key == gdk::Key::Escape && (preedit_latch.replace(false) || preedit_now.get()) {
+                if key == gdk::Key::Escape && (preedit_latch.get() || preedit_now.get()) {
                     if preedit_now.replace(false)
                         && let Some(t) = text_weak.upgrade()
                     {
@@ -736,12 +736,18 @@ impl Subbar {
                 }
                 glib::Propagation::Proceed
             });
+            let preedit_latch = had_preedit_on_escape.clone();
+            bubble_keys.connect_key_released(move |_, key, _, _| {
+                if key == gdk::Key::Escape {
+                    preedit_latch.set(false);
+                }
+            });
             text.add_controller(bubble_keys);
         }
         let preedit_now = has_preedit.clone();
         let preedit_latch = had_preedit_on_escape.clone();
         search.connect_stop_search(move |_| {
-            if !preedit_now.get() && !preedit_latch.replace(false) {
+            if !preedit_now.get() && !preedit_latch.get() {
                 panels.close();
             }
         });
@@ -1202,7 +1208,8 @@ impl Subbar {
         }
         self.0.state.replace(Some(next_state));
         self.0.widget.set_visible(kind.is_some());
-        let build_key = (kind, scale.to_bits(), language);
+        let build_kind = kind.map(|k| if k == Kind::Ellipse { Kind::Rect } else { k });
+        let build_key = (build_kind, scale.to_bits(), language);
         if self.0.built.replace(Some(build_key)) != Some(build_key) {
             self.0.panels.close();
             self.0.updates.borrow_mut().clear();

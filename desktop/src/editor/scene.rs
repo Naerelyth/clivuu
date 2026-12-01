@@ -246,6 +246,7 @@ mod imp {
         pub text_focus: RefCell<Vec<Rc<dyn Fn()>>>,
         pub pressed: Cell<bool>,
         pub held_shifts: Cell<u8>,
+        pub wheel_accum: Cell<f64>,
         pub decoration: RefCell<DecorationStyle>,
         pub route: RefCell<Option<InputRoute>>,
         pub hide_source: Cell<bool>,
@@ -338,12 +339,17 @@ mod imp {
                     !self.nearest_source.get(),
                 );
             }
+            let drawing = c.drawing();
+            let non_eraser_preview = drawing.filter(|m| m.kind != Kind::Eraser);
+            let eraser_preview = drawing.filter(|m| m.kind == Kind::Eraser);
+            let pango_ctx = self.obj().pango_context();
+            let mosaic_textures = controller.mosaics.textures();
             let marks = c.session().displayed();
             let node = self.nodes.borrow_mut().compose_preview(
                 marks,
-                c.drawing(),
-                &self.obj().pango_context(),
-                &controller.mosaics.textures(),
+                eraser_preview,
+                &pango_ctx,
+                &mosaic_textures,
             );
             if let Some(node) = node {
                 let (has_eraser, revision) = {
@@ -353,7 +359,7 @@ mod imp {
                 let doc_w = m.document[0].round() as u32;
                 let doc_h = m.document[1].round() as u32;
                 let can_bake = has_eraser
-                    && c.drawing().is_none()
+                    && eraser_preview.is_none()
                     && !c.session().is_transforming()
                     && doc_w > 0
                     && doc_h > 0
@@ -408,6 +414,12 @@ mod imp {
                 }
             } else {
                 self.baked_annotations.take();
+            }
+            if let Some(preview) = non_eraser_preview
+                && let Some(pnode) =
+                    crate::editor::render::preview_node(preview, &pango_ctx, &mosaic_textures)
+            {
+                snapshot.append_node(pnode);
             }
             if filtered {
                 snapshot.pop();
@@ -657,6 +669,12 @@ impl Scene {
                 scene.end();
             }
         });
+        let weak = self.downgrade();
+        click.connect_cancel(move |_, _| {
+            if let Some(scene) = weak.upgrade() {
+                scene.end();
+            }
+        });
         let drag = gtk::GestureDrag::builder().button(1).build();
         let weak = self.downgrade();
         drag.connect_drag_update(move |gesture, dx, dy| {
@@ -677,6 +695,12 @@ impl Scene {
         });
         let weak = self.downgrade();
         drag.connect_drag_end(move |_, _, _| {
+            if let Some(scene) = weak.upgrade() {
+                scene.end();
+            }
+        });
+        let weak = self.downgrade();
+        drag.connect_cancel(move |_, _| {
             if let Some(scene) = weak.upgrade() {
                 scene.end();
             }
@@ -724,12 +748,35 @@ impl Scene {
         let weak = self.downgrade();
         scroll.connect_scroll(move |_, _, dy| {
             if let Some(scene) = weak.upgrade() {
-                if scene.route(Input::Wheel(dy)) {
+                if !dy.is_finite() || dy == 0. {
                     return glib::Propagation::Stop;
                 }
-                scene.dispatch(Action::Wheel(dy));
+                let mut accum = scene.imp().wheel_accum.get();
+                if accum != 0. && accum.signum() != dy.signum() {
+                    accum = 0.;
+                }
+                accum += dy;
+                let steps = accum.trunc();
+                if steps == 0. {
+                    scene.imp().wheel_accum.set(accum);
+                    return glib::Propagation::Stop;
+                }
+                scene.imp().wheel_accum.set(accum - steps);
+                let step = steps.signum();
+                let count = steps.abs().min(8.) as usize;
+                for _ in 0..count {
+                    if !scene.route(Input::Wheel(step)) {
+                        scene.dispatch(Action::Wheel(step));
+                    }
+                }
             }
             glib::Propagation::Stop
+        });
+        let weak = self.downgrade();
+        scroll.connect_scroll_end(move |_| {
+            if let Some(scene) = weak.upgrade() {
+                scene.imp().wheel_accum.set(0.);
+            }
         });
         self.add_controller(scroll);
         let keys = gtk::EventControllerKey::new();
@@ -836,24 +883,31 @@ impl Scene {
         let was_owned = self.imp().pointer_owned.replace(owned);
         if owned {
             if !pressed {
-                self.refresh_cursor();
-                self.queue_draw();
+                let needs_draw = self.refresh_cursor() || !was_owned;
+                if needs_draw {
+                    self.queue_draw();
+                }
             }
         } else if self.imp().tool_cursor.borrow_mut().take().is_some() || was_owned {
             self.queue_draw();
         }
     }
-    fn refresh_cursor(&self) {
+    fn refresh_cursor(&self) -> bool {
         if self.imp().hide_decorations.get() {
-            return;
+            return false;
         }
         let Some(point) = self.imp().pointer.get() else {
-            return;
+            return false;
         };
         let controller = self.controller();
         let editor = controller.borrow();
-        let cursor = super::cursor::ToolCursor::for_editor(&editor, point);
-        let sequence = editor.sequence_preview(point);
+        let hit_cursor = editor.cursor(point);
+        let cursor = super::cursor::ToolCursor::for_editor_with_cursor(&editor, hit_cursor);
+        let sequence = if hit_cursor.is_none() {
+            editor.sequence_preview(point)
+        } else {
+            None
+        };
         if let Some(mark) = sequence {
             let mut cache = self.imp().sequence_cursor.borrow_mut();
             if cache.as_ref().is_none_or(|(style, _)| *style != mark.style) {
@@ -867,10 +921,16 @@ impl Scene {
         let name = if cursor.is_some() || sequence.is_some() {
             "none"
         } else {
-            editor.cursor(point).unwrap_or("crosshair")
+            hit_cursor.unwrap_or("crosshair")
         };
         self.set_named_cursor(Some(name));
-        self.imp().tool_cursor.replace(cursor);
+        let has_vector_cursor = cursor.is_some() || sequence.is_some();
+        let prev_cursor = self.imp().tool_cursor.replace(cursor);
+        let hover_text =
+            editor
+                .session()
+                .hover(point, editor.tool().kind(), editor.mapping().screen_scale());
+        has_vector_cursor || prev_cursor.is_some() || hover_text.is_some()
     }
 }
 

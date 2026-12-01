@@ -63,12 +63,16 @@ struct Inner {
     css: RefCell<String>,
     active: Cell<bool>,
     enabled: Cell<bool>,
+    blink_timer: RefCell<Option<glib::SourceId>>,
     before: RefCell<Option<crate::editor::scene::DispatchHook>>,
     events: RefCell<Option<gtk::EventControllerLegacy>>,
     origin: Cell<[f64; 2]>,
 }
 impl Drop for Inner {
     fn drop(&mut self) {
+        if let Some(timer) = self.blink_timer.take() {
+            timer.remove();
+        }
         gtk::style_context_remove_provider_for_display(&self.view.display(), &self.provider);
         if let Some(root) = self.root.upgrade() {
             if let Some(events) = self.events.take() {
@@ -126,6 +130,7 @@ impl InlineText {
             css: RefCell::new(String::new()),
             active: Cell::new(false),
             enabled: Cell::new(true),
+            blink_timer: RefCell::new(None),
             before: RefCell::new(None),
             events: RefCell::new(None),
             origin: Cell::new([0., 0.]),
@@ -191,17 +196,6 @@ impl InlineText {
                 inner.view.imp().on.set(true);
                 inner.view.queue_draw();
             }
-        });
-        let weak = Rc::downgrade(&this.0);
-        glib::timeout_add_local(Duration::from_millis(500), move || {
-            let Some(inner) = weak.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            if inner.active.get() {
-                inner.view.imp().on.set(!inner.view.imp().on.get());
-                inner.view.queue_draw();
-            }
-            glib::ControlFlow::Continue
         });
         let scroll = gtk::EventControllerScroll::builder()
             .flags(gtk::EventControllerScrollFlags::VERTICAL)
@@ -429,6 +423,9 @@ impl InlineText {
         let had_focus = self.0.view.has_focus();
         self.0.clip.set_visible(editing);
         let Some((mark, current, m)) = state else {
+            if let Some(timer) = self.0.blink_timer.borrow_mut().take() {
+                timer.remove();
+            }
             if was {
                 self.0.preedit.borrow_mut().clear();
                 if had_focus && self.0.enabled.get() {
@@ -437,6 +434,23 @@ impl InlineText {
             }
             return;
         };
+        if self.0.blink_timer.borrow().is_none() {
+            self.0.view.imp().on.set(true);
+            let weak = Rc::downgrade(&self.0);
+            let timer = glib::timeout_add_local(Duration::from_millis(500), move || {
+                let Some(inner) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                if !inner.active.get() {
+                    inner.blink_timer.borrow_mut().take();
+                    return glib::ControlFlow::Break;
+                }
+                inner.view.imp().on.set(!inner.view.imp().on.get());
+                inner.view.queue_draw();
+                glib::ControlFlow::Continue
+            });
+            self.0.blink_timer.replace(Some(timer));
+        }
         let buffer = self.0.view.buffer();
         let value = current.text.as_deref().unwrap_or("");
         if !self.0.pending.get()

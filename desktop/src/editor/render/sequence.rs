@@ -1,10 +1,49 @@
 //! Retained vector badge and fitted Pango glyphs, used unchanged by preview/export.
 use super::*;
 use clivuu_core::annotation::sequence::Shape;
+use std::cell::RefCell;
 
-pub(super) fn draw(snapshot: &gtk::Snapshot, mark: &Mark, context: &pango::Context) {
+type FitKey = (String, String, u64);
+thread_local! {
+    static FIT_CACHE: RefCell<Vec<(FitKey, f64)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn fitted_font_size(layout: &pango::Layout, family: &str, label: &str, size: f64) -> f64 {
+    let key = (family.to_owned(), label.to_owned(), size.to_bits());
+    if let Some(found) =
+        FIT_CACHE.with(|c| c.borrow().iter().find(|(k, _)| *k == key).map(|(_, v)| *v))
+    {
+        return found;
+    }
+    let mut font = pango::FontDescription::new();
+    font.set_family(family);
+    font.set_weight(pango::Weight::Normal);
+    // Fit the glyph box, so multi-digit, Roman and Chinese labels stay inside.
+    let (mut lo, mut hi) = (1., (size * 4.).max(1.));
+    for _ in 0..16 {
+        let mid = (lo + hi) / 2.;
+        font.set_absolute_size(mid * pango::SCALE as f64);
+        layout.set_font_description(Some(&font));
+        let (_, bounds) = layout.pixel_extents();
+        if f64::from(bounds.width().max(bounds.height())) <= size * 2. {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    FIT_CACHE.with(|c| {
+        let mut entries = c.borrow_mut();
+        if entries.len() >= 64 {
+            entries.remove(0);
+        }
+        entries.push((key, lo));
+    });
+    lo
+}
+
+/// Draw sequence badge, leader, and label centered at local origin `(0, 0)` without `mark.transform`.
+pub(super) fn draw_local(snapshot: &gtk::Snapshot, mark: &Mark, context: &pango::Context) {
     let center = mark.points[0];
-    let t = mark.transform();
     let size = mark.style.width;
     let radius = mark.sequence_radius(1.);
     let ink = color(&mark.style.color, 1.);
@@ -26,12 +65,6 @@ pub(super) fn draw(snapshot: &gtk::Snapshot, mark: &Mark, context: &pango::Conte
         _ => contrast,
     };
     snapshot.save();
-    snapshot.translate(&graphene::Point::new(
-        (center[0] + t.x) as f32,
-        (center[1] + t.y) as f32,
-    ));
-    snapshot.rotate((t.angle * 180. / PI) as f32);
-    snapshot.scale(t.sx as f32, t.sy as f32);
     snapshot.translate(&graphene::Point::new(-center[0] as f32, -center[1] as f32));
     snapshot.push_opacity(mark.style.alpha as f64 / 255.);
     let leader = mark.sequence_leader(1.);
@@ -98,25 +131,14 @@ pub(super) fn draw(snapshot: &gtk::Snapshot, mark: &Mark, context: &pango::Conte
             },
         );
     }
+    let label = mark.style.sequence.format.label(mark.style.sequence.index);
     let layout = pango::Layout::new(context);
-    layout.set_text(&mark.style.sequence.format.label(mark.style.sequence.index));
+    layout.set_text(&label);
+    let fitted = fitted_font_size(&layout, &mark.style.font_family, &label, size);
     let mut font = pango::FontDescription::new();
     font.set_family(&mark.style.font_family);
     font.set_weight(pango::Weight::Normal);
-    // Fit the glyph box, so multi-digit, Roman and Chinese labels stay inside.
-    let (mut lo, mut hi) = (1., (size * 4.).max(1.));
-    for _ in 0..16 {
-        let mid = (lo + hi) / 2.;
-        font.set_absolute_size(mid * pango::SCALE as f64);
-        layout.set_font_description(Some(&font));
-        let (_, bounds) = layout.pixel_extents();
-        if f64::from(bounds.width().max(bounds.height())) <= size * 2. {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    font.set_absolute_size(lo * pango::SCALE as f64);
+    font.set_absolute_size(fitted * pango::SCALE as f64);
     layout.set_font_description(Some(&font));
     let (b, _) = layout.pixel_extents();
     snapshot.translate(&graphene::Point::new(
@@ -125,5 +147,19 @@ pub(super) fn draw(snapshot: &gtk::Snapshot, mark: &Mark, context: &pango::Conte
     ));
     snapshot.append_layout(&layout, &foreground);
     snapshot.pop();
+    snapshot.restore();
+}
+
+pub(super) fn draw(snapshot: &gtk::Snapshot, mark: &Mark, context: &pango::Context) {
+    let center = mark.points[0];
+    let t = mark.transform();
+    snapshot.save();
+    snapshot.translate(&graphene::Point::new(
+        (center[0] + t.x) as f32,
+        (center[1] + t.y) as f32,
+    ));
+    snapshot.rotate((t.angle * 180. / PI) as f32);
+    snapshot.scale(t.sx as f32, t.sy as f32);
+    draw_local(snapshot, mark, context);
     snapshot.restore();
 }

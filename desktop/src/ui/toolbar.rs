@@ -321,10 +321,12 @@ impl Toolbar {
             }
         }));
         toolbar.refresh();
-        let copy = toolbar.clone();
+        let weak = Rc::downgrade(&toolbar.0);
         scene.connect_changed(move |effect| {
-            if effect != Effect::Preview {
-                copy.refresh();
+            if effect != Effect::Preview
+                && let Some(inner) = weak.upgrade()
+            {
+                Toolbar(inner).refresh();
             }
         });
         toolbar

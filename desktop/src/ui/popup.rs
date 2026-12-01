@@ -334,7 +334,23 @@ impl PopupLayer {
         let (min_sw, nat_sw, _, _) = scroll.measure(gtk::Orientation::Horizontal, -1);
         let content_width = min_sw.max(nat_sw);
         let horizontal = (frame_width - content_width).max(0);
-        scroll.set_max_content_width(((rw - 2. * margin) as i32 - horizontal).max(1));
+        let max_scroll_w = ((rw - 2. * margin) as i32 - horizontal).max(1);
+        let child_nat_w = scroll
+            .child()
+            .map(|c| {
+                let (mn, nt, _, _) = c.measure(gtk::Orientation::Horizontal, -1);
+                mn.max(nt)
+            })
+            .unwrap_or(content_width);
+        let want_hpolicy = if child_nat_w <= max_scroll_w {
+            gtk::PolicyType::Never
+        } else {
+            gtk::PolicyType::Automatic
+        };
+        if scroll.hscrollbar_policy() != want_hpolicy {
+            scroll.set_hscrollbar_policy(want_hpolicy);
+        }
+        scroll.set_max_content_width(max_scroll_w);
         let (min_w, nat_w, _, _) = frame.measure(gtk::Orientation::Horizontal, -1);
         let w = min_w.max(nat_w);
         let (min_fh, nat_fh, _, _) = frame.measure(gtk::Orientation::Vertical, w);
@@ -343,7 +359,26 @@ impl PopupLayer {
             scroll.measure(gtk::Orientation::Vertical, (w - horizontal).max(1));
         let content_height = min_sh.max(nat_sh);
         let vertical = (frame_height - content_height).max(0);
-        scroll.set_max_content_height(((rh - 2. * margin) as i32 - vertical).max(1));
+        let max_scroll_h = ((rh - 2. * margin) as i32 - vertical).max(1);
+        let child_nat_h = scroll
+            .child()
+            .map(|c| {
+                let (mn, nt, _, _) = c.measure(gtk::Orientation::Vertical, (w - horizontal).max(1));
+                mn.max(nt)
+            })
+            .unwrap_or(content_height);
+        let set_vscroll_limit = |limit: i32| {
+            let policy = if child_nat_h <= limit {
+                gtk::PolicyType::Never
+            } else {
+                gtk::PolicyType::Automatic
+            };
+            if scroll.vscrollbar_policy() != policy {
+                scroll.set_vscrollbar_policy(policy);
+            }
+            scroll.set_max_content_height(limit);
+        };
+        set_vscroll_limit(max_scroll_h);
         let (min_h, nat_h, _, _) = frame.measure(gtk::Orientation::Vertical, w);
         let h = min_h.max(nat_h);
         let (w, h) = (w as f64, h as f64);
@@ -355,20 +390,19 @@ impl PopupLayer {
         let above = (a.y() as f64 - gap).min(bottom - margin);
         let space_below = (bottom - margin - below).max(0.);
         let space_above = (above - top).max(0.);
-        let max_scroll_h = ((rh - 2. * margin) as i32 - vertical).max(1);
         let y = if below + h <= bottom - margin {
             below
         } else if above - h >= top {
             above - h
         } else if space_below >= space_above {
-            let max_h = (space_below as i32 - vertical).max(24);
-            scroll.set_max_content_height(max_h.min(max_scroll_h));
+            let max_h = (space_below as i32 - vertical).max(24).min(max_scroll_h);
+            set_vscroll_limit(max_h);
             let (min_ch, nat_ch, _, _) = frame.measure(gtk::Orientation::Vertical, w as i32);
             let clamped_h = min_ch.max(nat_ch);
             below.clamp(top, (bottom - margin - clamped_h as f64).max(top))
         } else {
-            let max_h = (space_above as i32 - vertical).max(24);
-            scroll.set_max_content_height(max_h.min(max_scroll_h));
+            let max_h = (space_above as i32 - vertical).max(24).min(max_scroll_h);
+            set_vscroll_limit(max_h);
             let (min_ch, nat_ch, _, _) = frame.measure(gtk::Orientation::Vertical, w as i32);
             let clamped_h = min_ch.max(nat_ch);
             (above - clamped_h as f64).clamp(top, (bottom - margin - clamped_h as f64).max(top))

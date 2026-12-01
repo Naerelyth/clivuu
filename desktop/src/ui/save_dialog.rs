@@ -56,17 +56,27 @@ impl Format {
             })
     }
     pub fn name(self, name: &str) -> String {
-        if name.is_empty()
-            || Path::new(name)
-                .extension()
-                .is_some_and(|s| self.suffixes().iter().any(|v| s.eq_ignore_ascii_case(v)))
+        if name.is_empty() {
+            return String::new();
+        }
+        let path = Path::new(name);
+        if path
+            .extension()
+            .is_some_and(|s| self.suffixes().iter().any(|v| s.eq_ignore_ascii_case(v)))
         {
-            name.into()
-        } else {
-            Path::new(name)
-                .with_extension(self.extension())
+            return name.into();
+        }
+        let has_known_media_ext = path.extension().is_some_and(|s| {
+            ["png", "jpg", "jpeg", "webm", "mp4", "gif"]
+                .iter()
+                .any(|v| s.eq_ignore_ascii_case(v))
+        });
+        if has_known_media_ext {
+            path.with_extension(self.extension())
                 .to_string_lossy()
                 .into()
+        } else {
+            format!("{name}.{}", self.extension())
         }
     }
 }
@@ -215,4 +225,20 @@ fn selected_format(dialog: &gtk::FileChooserDialog, media: Media) -> Format {
         .copied()
         .find(|f| Some(f.label()) == label.as_deref())
         .unwrap_or(formats(media)[0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_name_preserves_dotted_stems_while_replacing_known_media_extensions() {
+        assert_eq!(Format::Png.name("report.2026"), "report.2026.png");
+        assert_eq!(Format::Jpeg.name("report.2026"), "report.2026.jpg");
+        assert_eq!(Format::Jpeg.name("shot.png"), "shot.jpg");
+        assert_eq!(Format::Png.name("shot.jpeg"), "shot.png");
+        assert_eq!(Format::Jpeg.name("shot.jpeg"), "shot.jpeg");
+        assert_eq!(Format::Gif.name("clip.2026.05"), "clip.2026.05.gif");
+        assert_eq!(Format::Webm.name("clip.mp4"), "clip.webm");
+    }
 }

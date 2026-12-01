@@ -30,7 +30,15 @@ fn handle_at(x: f64, width: f64, duration: u64, (start, end): (u64, u64)) -> u8 
     let da = (x - a).abs();
     let db = (x - b).abs();
     if da <= 8. && db <= 8. {
-        if da <= db { 1 } else { 2 }
+        if (b - a).abs() < 1e-6 {
+            if x >= b { 2 } else { 1 }
+        } else if da < db {
+            1
+        } else if db < da || x >= b {
+            2
+        } else {
+            1
+        }
     } else if da <= 8. {
         1
     } else if db <= 8. {
@@ -415,12 +423,27 @@ impl Inner {
                 )
             }
             _ => {
-                let next = value.clamp(start, end.saturating_sub(1));
+                let upper = end.saturating_sub(1).max(start);
+                let next = value.clamp(start, upper);
                 (time_text(next), Change::Seek(next))
             }
         };
         self.area.set_tooltip_text(Some(&tip));
         self.area.trigger_tooltip_query();
         (self.changed.borrow())(change);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_trim_handles_select_right_handle_when_clicked_on_right_side() {
+        assert_eq!(handle_at(8.0, 200.0, 1000, (0, 0)), 2);
+        assert_eq!(handle_at(12.0, 200.0, 1000, (0, 0)), 2);
+        assert_eq!(handle_at(4.0, 200.0, 1000, (0, 0)), 1);
+        assert_eq!(handle_at(204.0, 200.0, 1000, (1000, 1000)), 1);
+        assert_eq!(handle_at(208.0, 200.0, 1000, (1000, 1000)), 2);
     }
 }
