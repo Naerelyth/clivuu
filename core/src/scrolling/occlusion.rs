@@ -77,34 +77,61 @@ pub(super) fn clear(image: &mut RgbaImage, excluded: &[ExcludedRect]) {
         }
     }
 }
-/// Valid spans avoid a per-pixel mask allocation for every compressed frame.
-pub(super) fn spans(width: u32, y: u32, excluded: &[ExcludedRect]) -> Vec<(u32, u32)> {
-    let mut cuts: Vec<_> = excluded
-        .iter()
-        .filter(|r| y >= r.y && y - r.y < r.height)
-        .map(|r| (r.x.min(width), r.x.saturating_add(r.width).min(width)))
-        .collect();
-    cuts.sort_unstable();
+/// Visit valid visible spans on row `y`, reusing `cuts` to avoid per-row heap
+/// allocations (zero allocation on the common `excluded.is_empty()` fast path).
+pub(super) fn for_each_span(
+    width: u32,
+    y: u32,
+    excluded: &[ExcludedRect],
+    cuts: &mut Vec<(u32, u32)>,
+    mut visit: impl FnMut(u32, u32),
+) {
+    if width == 0 {
+        return;
+    }
+    if excluded.is_empty() {
+        visit(0, width);
+        return;
+    }
+    cuts.clear();
+    for r in excluded {
+        if y >= r.y && y - r.y < r.height {
+            cuts.push((r.x.min(width), r.x.saturating_add(r.width).min(width)));
+        }
+    }
+    if cuts.is_empty() {
+        visit(0, width);
+        return;
+    }
+    if cuts.len() > 1 {
+        cuts.sort_unstable();
+    }
     let mut x = 0;
-    let mut spans = Vec::with_capacity(cuts.len() + 1);
-    for (left, right) in cuts {
+    for &(left, right) in cuts.iter() {
         if left > x {
-            spans.push((x, left));
+            visit(x, left);
         }
         x = x.max(right);
     }
     if x < width {
-        spans.push((x, width));
+        visit(x, width);
     }
-    spans
+}
+/// Valid spans avoid a per-pixel mask allocation for every compressed frame.
+pub(super) fn spans(width: u32, y: u32, excluded: &[ExcludedRect]) -> Vec<(u32, u32)> {
+    let mut cuts = Vec::new();
+    let mut out = Vec::new();
+    for_each_span(width, y, excluded, &mut cuts, |a, b| out.push((a, b)));
+    out
 }
 pub(super) fn merge(old: &mut RgbaImage, new: &RgbaImage, excluded: &[ExcludedRect]) {
     let width = old.width();
+    let mut cuts = Vec::new();
     for y in 0..old.height() {
-        for (a, b) in spans(width, y, excluded) {
+        for_each_span(width, y, excluded, &mut cuts, |a, b| {
             let range = ((y as usize * width as usize + a as usize) * 4)
                 ..((y as usize * width as usize + b as usize) * 4);
             old.as_mut()[range.clone()].copy_from_slice(&new.as_raw()[range]);
-        }
+        });
     }
 }

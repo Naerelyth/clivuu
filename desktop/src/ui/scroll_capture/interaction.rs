@@ -2,7 +2,7 @@
 //! only the toolbar and its inline popup; source pixels stay interactive.
 use super::*;
 use clivuu_core::capture::Output as Monitor;
-fn selection(i: &Inner) -> Selection {
+fn selection(i: &Inner) -> Option<Selection> {
     let mut s = Selection::new(
         i.hosts
             .surfaces
@@ -14,11 +14,10 @@ fn selection(i: &Inner) -> Selection {
             .collect(),
         vec![],
         None,
-    )
-    .unwrap();
+    )?;
     s.rect = i.rect.get();
     s.selected = true;
-    s
+    Some(s)
 }
 fn event_point(g: &impl IsA<gtk::Gesture>, origin: Bounds) -> [f64; 2] {
     g.as_ref()
@@ -29,7 +28,7 @@ fn event_point(g: &impl IsA<gtk::Gesture>, origin: Bounds) -> [f64; 2] {
 fn begin(i: &Inner) {
     i.interacting.set(true);
     i.input_epoch.set(i.input_epoch.get().wrapping_add(1));
-    i.popup.close();
+    i.popup().close();
 }
 fn end(i: &Inner) {
     i.interacting.set(false);
@@ -56,11 +55,14 @@ struct RegionDrag {
 }
 impl RegionDrag {
     fn motion(&mut self, p: [f64; 2]) {
+        let Some(drag) = self.selection.drag else {
+            return;
+        };
         let delta = match self.axis {
             Axis::Vertical => [0., p[1] - self.pointer[1]],
             Axis::Horizontal => [p[0] - self.pointer[0], 0.],
         };
-        let original = self.selection.drag.unwrap().point;
+        let original = drag.point;
         self.selection
             .motion([original[0] + delta[0], original[1] + delta[1]]);
     }
@@ -87,8 +89,11 @@ fn region_drag(inner: &Rc<Inner>, button: &gtk::Button) {
                 g.set_state(gtk::EventSequenceState::Denied);
                 return;
             };
+            let Some(mut selection) = selection(&i) else {
+                g.set_state(gtk::EventSequenceState::Denied);
+                return;
+            };
             begin(&i);
-            let mut selection = selection(&i);
             selection.begin(selection.rect.center(), 0., false);
             let state = i.state.get();
             saved.replace(Some(RegionDrag {
@@ -118,6 +123,7 @@ fn region_drag(inner: &Rc<Inner>, button: &gtk::Button) {
         if let (Some(i), Some(mut gesture)) = (weak.upgrade(), saved.borrow_mut().take()) {
             gesture.motion(event_point(g, i.surface().rect));
             apply_region(&i, gesture.selection.rect);
+            i.sync_owner();
             end(&i);
             redraw(&i);
             // Even an out-and-back gesture can leave intermediate HUD buffers
@@ -128,7 +134,10 @@ fn region_drag(inner: &Rc<Inner>, button: &gtk::Button) {
     let weak = Rc::downgrade(inner);
     drag.connect_cancel(move |_, _| {
         if let (Some(i), Some(gesture)) = (weak.upgrade(), start.borrow_mut().take()) {
-            apply_region(&i, gesture.selection.drag.unwrap().rect);
+            if let Some(drag) = gesture.selection.drag {
+                apply_region(&i, drag.rect);
+            }
+            i.sync_owner();
             end(&i);
             redraw(&i);
             i.command(Command::Region(i.rect.get()));
@@ -164,7 +173,7 @@ pub(super) fn install(inner: &Rc<Inner>, grip: &gtk::Button, move_region: &gtk::
         key.connect_key_pressed(move |_, key, _, modifiers| {
             if let Some(i) = weak.upgrade() {
                 // The inline popup owns Escape, navigation and button activation.
-                if i.popup.is_open() {
+                if i.popup().is_open() {
                     return glib::Propagation::Proceed;
                 }
                 if modifiers.contains(gdk::ModifierType::CONTROL_MASK)

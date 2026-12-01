@@ -45,13 +45,26 @@ pub enum Command {
     ToolbarMoved,
     Output(Output),
 }
+struct SharedRgba(Arc<RgbaImage>);
+impl AsRef<[u8]> for SharedRgba {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_raw()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivePopup {
+    Trim,
+    Reset,
+}
+
 struct Reporting {
     status: Status,
-    clock: Option<(gdk::FrameClock, glib::SignalHandlerId)>,
+    clocks: Vec<(gdk::FrameClock, glib::SignalHandlerId)>,
 }
 impl Drop for Reporting {
     fn drop(&mut self) {
-        if let Some((clock, id)) = self.clock.take() {
+        for (clock, id) in self.clocks.drain(..) {
             clock.disconnect(id);
         }
         self.status.borrow_mut().take();
@@ -68,11 +81,12 @@ struct State {
 struct Inner {
     hosts: Hosts,
     theme: RefCell<Theme>,
-    owner: usize,
+    owner: Cell<usize>,
     rect: Cell<Bounds>,
     style: RefCell<capture_draw::CaptureStyle>,
     panel: gtk::Box,
     scroller: gtk::ScrolledWindow,
+    row: gtk::Box,
     hint: gtk::Label,
     label: gtk::Label,
     toolbar_position: Rc<crate::ui::toolbar_drag::ToolbarPosition>,
@@ -81,7 +95,8 @@ struct Inner {
     reset: gtk::Button,
     axis: gtk::Button,
     axis_label: gtk::Label,
-    popup: PopupLayer,
+    popups: Vec<PopupLayer>,
+    active_popup: Cell<Option<ActivePopup>>,
     preview: Canvas,
     texture: RefCell<Option<gdk::Texture>>,
     frames: Vec<Canvas>,
@@ -208,7 +223,11 @@ impl Controls {
         hint.set_max_width_chars(58);
         hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let surface = &hosts.surfaces[owner];
-        let popup = PopupLayer::new(&surface.root);
+        let popups: Vec<_> = hosts
+            .surfaces
+            .iter()
+            .map(|s| PopupLayer::new(&s.root))
+            .collect();
         let preview = Canvas::new(|_| {});
         let frames = hosts
             .surfaces
@@ -227,11 +246,12 @@ impl Controls {
         let inner = Rc::new(Inner {
             hosts,
             theme: RefCell::new(theme),
-            owner,
+            owner: Cell::new(owner),
             rect: Cell::new(rect),
             style: RefCell::new(style),
             panel,
             scroller,
+            row,
             hint,
             label,
             toolbar_position: Rc::new(crate::ui::toolbar_drag::ToolbarPosition::default()),
@@ -240,7 +260,8 @@ impl Controls {
             reset: reset.clone(),
             axis,
             axis_label,
-            popup,
+            popups,
+            active_popup: Cell::new(None),
             preview,
             texture: RefCell::new(None),
             frames,
@@ -317,14 +338,18 @@ impl Controls {
                 }
             });
         }
-        {
+        for (idx, popup) in inner.popups.iter().enumerate() {
             let weak = Rc::downgrade(&inner);
-            inner.popup.connect_changed(move || {
+            popup.connect_changed(move || {
                 if let Some(i) = weak.upgrade() {
+                    if i.owner.get() != idx {
+                        return;
+                    }
                     i.input_epoch.set(i.input_epoch.get().wrapping_add(1));
-                    if i.popup.is_open() {
+                    if i.popup().is_open() {
                         let _ = i.current_popup_exclusion();
                     } else {
+                        i.active_popup.set(None);
                         let prev = i.open_popup_exclusion.take();
                         if !i.suppress_popup_close_move.get()
                             && prev.is_some_and(|b| clivuu_core::pins::overlaps(b, i.rect.get()))
@@ -397,29 +422,31 @@ impl Controls {
         inner.tooltips(true);
         // Map the host before requesting focus. A retiring capture overlay may
         // still be undergoing Mutter's XWayland/Wayland focus reconciliation.
-        inner.hosts.surfaces[owner].set_keyboard(true, false)?;
-        let weak = Rc::downgrade(&inner);
-        let clock = inner.hosts.surfaces[owner]
-            .window
-            .frame_clock()
-            .map(|clock| {
+        inner.surface().set_keyboard(true, false)?;
+        let mut clocks = Vec::new();
+        for (idx, surface) in inner.hosts.surfaces.iter().enumerate() {
+            if let Some(clock) = surface.window.frame_clock() {
+                let weak = Rc::downgrade(&inner);
                 let status = status.clone();
                 let id = clock.connect_after_paint(move |_| {
-                    if let Some(i) = weak.upgrade() {
+                    if let Some(i) = weak.upgrade()
+                        && i.owner.get() == idx
+                    {
                         // Popup allocation is only final after layout/paint.
                         // Publish its real input region before exposing bounds.
-                        if i.popup.is_open() {
+                        if i.popup().is_open() {
                             let _ = i.current_popup_exclusion();
                         }
                         i.update_input();
                         i.report(&status);
                     }
                 });
-                (clock, id)
-            });
+                clocks.push((clock, id));
+            }
+        }
         Ok(Self {
             inner,
-            _reporting: Rc::new(Reporting { status, clock }),
+            _reporting: Rc::new(Reporting { status, clocks }),
         })
     }
     pub fn interacting(&self) -> bool {
@@ -434,7 +461,7 @@ impl Controls {
             && !i.interacting.get()
             && !clivuu_core::capture::contains(i.input.get(), point)
             && !clivuu_core::capture::contains(i.hint_rect.get(), point)
-            && !i.popup.is_open()
+            && !i.popup().is_open()
     }
     pub fn auto_waiting(&self, waiting: bool) {
         let changed = self.inner.auto_waiting.replace(waiting) != waiting;
@@ -453,7 +480,7 @@ impl Controls {
     pub fn sampling_allowed(&self) -> bool {
         !self.inner.interacting.get()
             && !self.inner.sampling.get()
-            && (!self.inner.popup.is_open() || self.inner.open_popup_exclusion.get().is_some())
+            && (!self.inner.popup().is_open() || self.inner.open_popup_exclusion.get().is_some())
     }
     pub fn clear_closing_popup_exclusion(&self) {
         self.inner.closing_popup_exclusion.set(None);
@@ -471,7 +498,8 @@ impl Controls {
         areas
     }
     pub fn dismiss(&self) {
-        self.inner.popup.close();
+        self.inner.popup().close();
+        self.inner.active_popup.set(None);
         self.inner.open_popup_exclusion.set(None);
         self.inner.closing_popup_exclusion.set(None);
         self.inner.last_inputs.borrow_mut().clear();
@@ -507,7 +535,8 @@ impl Controls {
         i.sampling.set(hide);
         i.tooltips(!hide);
         if hide {
-            i.popup.close();
+            i.popup().close();
+            i.active_popup.set(None);
             i.open_popup_exclusion.set(None);
             i.closing_popup_exclusion.set(None);
         }
@@ -584,7 +613,7 @@ impl Controls {
             pixels.width() as i32,
             pixels.height() as i32,
             gdk::MemoryFormat::R8g8b8a8,
-            &glib::Bytes::from_owned(pixels.as_raw().clone()),
+            &glib::Bytes::from_owned(SharedRgba(pixels.clone())),
             pixels.width() as usize * 4,
         );
         i.texture.replace(Some(texture.upcast()));
@@ -721,12 +750,15 @@ impl Inner {
         }
     }
     fn open_trim(self: &Rc<Self>, anchor: &gtk::Button) {
+        let was_trim = self.popup().is_open() && self.active_popup.get() == Some(ActivePopup::Trim);
         self.menu_buttons.borrow_mut().clear();
         self.trim_buttons.borrow_mut().clear();
         self.reanchor_button.borrow_mut().take();
-        if self.popup.is_open() {
-            self.popup.close();
-            return;
+        if self.popup().is_open() {
+            self.popup().close();
+            if was_trim {
+                return;
+            }
         }
         if !self.crop.is_sensitive() {
             return;
@@ -757,7 +789,7 @@ impl Inner {
             let weak = Rc::downgrade(self);
             b.connect_clicked(move |_| {
                 if let Some(i) = weak.upgrade() {
-                    i.popup.close();
+                    i.popup().close();
                     i.command(command);
                 }
             });
@@ -804,9 +836,11 @@ impl Inner {
         self.menu_buttons
             .borrow_mut()
             .push((t(auto_crop_title), auto_crop));
+        self.active_popup.set(Some(ActivePopup::Trim));
         let weak = Rc::downgrade(self);
-        self.popup.show(anchor, &column, move || {
+        self.popup().show(anchor, &column, move || {
             if let Some(i) = weak.upgrade() {
+                i.active_popup.set(None);
                 i.menu_buttons.borrow_mut().clear();
                 i.trim_buttons.borrow_mut().clear();
             }
@@ -823,12 +857,16 @@ impl Inner {
         }
     }
     fn open_reset(self: &Rc<Self>, anchor: &gtk::Button) {
+        let was_reset =
+            self.popup().is_open() && self.active_popup.get() == Some(ActivePopup::Reset);
         self.menu_buttons.borrow_mut().clear();
         self.trim_buttons.borrow_mut().clear();
         self.reanchor_button.borrow_mut().take();
-        if self.popup.is_open() {
-            self.popup.close();
-            return;
+        if self.popup().is_open() {
+            self.popup().close();
+            if was_reset {
+                return;
+            }
         }
         let column = super::floating_bar::choice_list();
         let has_frames = self.state.get().progress.frames >= 1;
@@ -843,7 +881,7 @@ impl Inner {
             let weak = Rc::downgrade(self);
             b.connect_clicked(move |_| {
                 if let Some(i) = weak.upgrade() {
-                    i.popup.close();
+                    i.popup().close();
                     i.command(command);
                 }
             });
@@ -853,9 +891,11 @@ impl Inner {
             }
             self.menu_buttons.borrow_mut().push((label, b));
         }
+        self.active_popup.set(Some(ActivePopup::Reset));
         let weak = Rc::downgrade(self);
-        self.popup.show(anchor, &column, move || {
+        self.popup().show(anchor, &column, move || {
             if let Some(i) = weak.upgrade() {
+                i.active_popup.set(None);
                 i.menu_buttons.borrow_mut().clear();
                 i.trim_buttons.borrow_mut().clear();
                 i.reanchor_button.borrow_mut().take();
@@ -872,8 +912,45 @@ impl Inner {
             first.grab_focus();
         }
     }
+    fn popup(&self) -> &PopupLayer {
+        &self.popups[self.owner.get()]
+    }
     fn surface(&self) -> &Rc<crate::platform::surfaces::pins::Surface> {
-        &self.hosts.surfaces[self.owner]
+        &self.hosts.surfaces[self.owner.get()]
+    }
+    fn sync_owner(&self) {
+        if self.hosts.surfaces.len() <= 1 {
+            return;
+        }
+        let center = self.rect.get().center();
+        let Some(next) = self
+            .hosts
+            .surfaces
+            .iter()
+            .position(|s| s.rect.contains(center, 0.))
+        else {
+            return;
+        };
+        let prev = self.owner.get();
+        if next == prev {
+            return;
+        }
+        self.popups[prev].close();
+        self.active_popup.set(None);
+        self.open_popup_exclusion.set(None);
+        self.closing_popup_exclusion.set(None);
+        let old_surface = &self.hosts.surfaces[prev];
+        let new_surface = &self.hosts.surfaces[next];
+        old_surface.root.remove(&self.preview);
+        old_surface.root.remove(&self.panel);
+        old_surface.root.remove(&self.hint);
+        new_surface.root.put(&self.preview, 0., 0.);
+        new_surface.root.put(&self.panel, 0., 0.);
+        new_surface.root.put(&self.hint, 0., 0.);
+        self.owner.set(next);
+        self.last_layout.set(None);
+        let _ = old_surface.set_keyboard(false, false);
+        let _ = new_surface.set_keyboard(true, false);
     }
     fn command(&self, command: Command) {
         self.serial.set(self.serial.get() + 1);
@@ -881,8 +958,11 @@ impl Inner {
     }
     fn layout(&self) {
         let surface = self.surface();
-        self.scroller
-            .set_max_content_width((surface.rect.width as i32 - 24).clamp(1, 1000));
+        super::floating_bar::sync_scroller_width(
+            &self.scroller,
+            &self.row,
+            (surface.rect.width as i32 - 24).clamp(1, 1000),
+        );
         let rect = self.rect.get();
         let hint_text = {
             let message = self.message.borrow();
@@ -955,20 +1035,20 @@ impl Inner {
             );
         }
         self.preview.set_visible(visible_preview);
-        self.popup.set_viewport(Bounds {
+        self.popup().set_viewport(Bounds {
             x: 0.,
             y: 0.,
             width: output.width,
             height: output.height,
         });
-        self.popup.reposition();
+        self.popup().reposition();
         self.update_input();
     }
     fn current_popup_exclusion(&self) -> Option<Bounds> {
-        if !self.popup.is_open() {
+        if !self.popup().is_open() {
             return None;
         }
-        if let Some(p) = self.popup.bounds()
+        if let Some(p) = self.popup().bounds()
             && p.width() > 0.
             && p.height() > 0.
         {
@@ -986,7 +1066,7 @@ impl Inner {
     }
     fn update_input(&self) {
         let popup_bounds = self
-            .popup
+            .popup()
             .bounds()
             .filter(|p| p.width() > 0. && p.height() > 0.);
         let owner_rect = self.surface().rect;
@@ -1150,7 +1230,7 @@ impl Inner {
             "active": surface.window.is_active(),
             "buttons": buttons,
             "commandSerial": self.serial.get(),
-            "popupOpen": self.popup.is_open(),
+            "popupOpen": self.popup().is_open(),
             "focus": focus,
         })));
     }

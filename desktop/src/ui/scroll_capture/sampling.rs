@@ -20,9 +20,9 @@ impl Controls {
         let popup_overlapped = i
             .current_popup_exclusion()
             .is_some_and(|b| clivuu_core::pins::overlaps(b, rect));
-        if i.popup.is_open() {
+        if i.popup().is_open() {
             i.suppress_popup_close_move.set(true);
-            i.popup.close();
+            i.popup().close();
             i.suppress_popup_close_move.set(false);
         }
         i.open_popup_exclusion.set(None);

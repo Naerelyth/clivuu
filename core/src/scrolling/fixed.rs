@@ -26,7 +26,11 @@ impl Fixed {
                     Axis::Vertical => (reference.y, current.y, current.height),
                     Axis::Horizontal => (reference.x, current.x, current.width),
                 };
-                (b - a) * height as f64 / span
+                if !a.is_finite() || !b.is_finite() || !span.is_finite() || span <= 0. {
+                    return 0.;
+                }
+                let delta = (b - a) * height as f64 / span;
+                if delta.is_finite() { delta } else { 0. }
             }
             _ => 0.,
         }
@@ -117,5 +121,39 @@ mod tests {
                 assert_eq!(fixed.edges(Some(base), axis, 320), (0, 0));
             }
         }
+    }
+
+    #[test]
+    fn non_positive_or_non_finite_viewport_span_does_not_divide_by_zero_or_panic() {
+        let base = Bounds {
+            x: 10.,
+            y: 20.,
+            width: 300.,
+            height: 300.,
+        };
+        let degenerate = Bounds {
+            x: 50.,
+            y: 60.,
+            width: 0.,
+            height: 0.,
+        };
+        let nan_bounds = Bounds {
+            x: f64::NAN,
+            y: f64::INFINITY,
+            width: 300.,
+            height: 300.,
+        };
+        let mut fixed = Fixed::default();
+        fixed.observe(40, 20, Some(base), Axis::Vertical, 300);
+        assert_eq!(
+            Fixed::physical_delta(Some(base), Some(degenerate), Axis::Vertical, 300),
+            0.
+        );
+        assert_eq!(
+            Fixed::physical_delta(Some(base), Some(nan_bounds), Axis::Horizontal, 300),
+            0.
+        );
+        assert_eq!(fixed.edges(Some(degenerate), Axis::Vertical, 300), (40, 20));
+        assert_eq!(fixed.edges(Some(nan_bounds), Axis::Vertical, 300), (40, 20));
     }
 }

@@ -96,7 +96,7 @@ impl RowBits {
     }
 }
 
-struct DenseGrid {
+pub(super) struct DenseGrid {
     width: usize,
     rgb: Vec<[u8; 3]>,
     luma: Vec<u8>,
@@ -108,7 +108,7 @@ struct DenseGrid {
 }
 
 impl DenseGrid {
-    fn new(profile: &Profile) -> Self {
+    pub(super) fn new(profile: &Profile) -> Self {
         let img_w = profile.image.width() as usize;
         let height = profile.image.height() as usize;
         let width = img_w.min(GRID_MAX_WIDTH);
@@ -184,27 +184,42 @@ impl DenseGrid {
         let mut vy = vec![0i8; height * width];
         let mut detail = vec![RowBits::default(); height];
         let denom_x = (2 * rx + 1) as i16;
+        let mut prefix_x = vec![0i32; width + 1];
+        let mut col_sum = vec![0i16; width];
+        if height > 0 && width > 0 {
+            for k in -3isize..=3 {
+                let ny = k.clamp(0, height as isize - 1) as usize * width;
+                for bx in 0..width {
+                    col_sum[bx] += i16::from(luma[ny + bx]);
+                }
+            }
+        }
+        let max_bx = width.saturating_sub(1) as isize;
+        let rx_i = rx as isize;
         for (y, det_row) in detail.iter_mut().enumerate() {
             let row_off = y * width;
             let y_up = y.saturating_sub(1) * width;
             let y_dn = (y + 1).min(height - 1) * width;
-            let mut y_neighbors = [0usize; 7];
-            for (k, slot) in y_neighbors.iter_mut().enumerate() {
-                let ny = (y as isize + k as isize - 3).clamp(0, height as isize - 1) as usize;
-                *slot = ny * width;
-            }
+            prefix_x[0] = 0;
             for bx in 0..width {
-                let mut sx = 0i16;
-                for dx in -(rx as isize)..=(rx as isize) {
-                    let nx = (bx as isize + dx).clamp(0, width as isize - 1) as usize;
-                    sx += i16::from(luma[row_off + nx]);
-                }
+                prefix_x[bx + 1] = prefix_x[bx] + i32::from(luma[row_off + bx]);
+            }
+            let edge_l = i32::from(luma[row_off]);
+            let edge_r = i32::from(luma[row_off + width - 1]);
+            for bx in 0..width {
+                let bxi = bx as isize;
+                let lo_raw = bxi - rx_i;
+                let hi_raw = bxi + rx_i;
+                let left_clamp = (-lo_raw).max(0) as i32;
+                let right_clamp = (hi_raw - max_bx).max(0) as i32;
+                let lo = lo_raw.max(0) as usize;
+                let hi = hi_raw.min(max_bx) as usize;
+                let sx = (left_clamp * edge_l
+                    + (prefix_x[hi + 1] - prefix_x[lo])
+                    + right_clamp * edge_r) as i16;
                 let g = i16::from(luma[row_off + bx]);
                 let h_val = (g - sx / denom_x).clamp(-64, 64) as i8;
-                let mut sy = 0i16;
-                for &ny_off in &y_neighbors {
-                    sy += i16::from(luma[ny_off + bx]);
-                }
+                let sy = col_sum[bx];
                 let v_val = (g - sy / 7).clamp(-64, 64) as i8;
                 let vy_val =
                     (i16::from(luma[y_dn + bx]) - i16::from(luma[y_up + bx])).clamp(-64, 64) as i8;
@@ -219,6 +234,13 @@ impl DenseGrid {
                     .max(c_up[2].abs_diff(c_dn[2]));
                 if v_val.unsigned_abs() >= 5 || vy_val.unsigned_abs() >= 10 || c_vy >= 12 {
                     det_row.set(bx);
+                }
+            }
+            if y + 1 < height {
+                let old_y = (y as isize - 3).clamp(0, height as isize - 1) as usize * width;
+                let new_y = (y as isize + 4).clamp(0, height as isize - 1) as usize * width;
+                for bx in 0..width {
+                    col_sum[bx] += i16::from(luma[new_y + bx]) - i16::from(luma[old_y + bx]);
                 }
             }
         }
@@ -438,8 +460,8 @@ pub(super) fn match_layered_displacement(
     if previous.image.width() < 16 {
         return Err(t("Insufficient moving texture for reliable stitching").into());
     }
-    let prev_grid = DenseGrid::new(previous);
-    let curr_grid = DenseGrid::new(current);
+    let prev_grid = previous.dense_grid();
+    let curr_grid = current.dense_grid();
     let width = prev_grid.width;
     let domain = RowBits::full(width);
     let (known_top, known_bottom) = body.unwrap_or((0, height));
@@ -520,7 +542,7 @@ pub(super) fn match_layered_displacement(
         return Err(t("Insufficient moving texture for reliable stitching").into());
     }
 
-    let stationary = layered_stationary_mask(&prev_grid, &curr_grid, &raw_ch, top, bottom);
+    let stationary = layered_stationary_mask(prev_grid, curr_grid, &raw_ch, top, bottom);
     let changed: Vec<_> = (0..height)
         .map(|y| {
             raw_ch[y]
@@ -553,9 +575,9 @@ pub(super) fn match_layered_displacement(
     let mut coarse_ranked = Vec::new();
     for &direction in directions {
         let (a, b) = if direction > 0 {
-            (&prev_grid, &curr_grid)
+            (prev_grid, curr_grid)
         } else {
-            (&curr_grid, &prev_grid)
+            (curr_grid, prev_grid)
         };
         for shift in 1..=maximum {
             if let Some(scored) = score_layered_candidate(a, b, &ctx, shift, direction, true) {
@@ -587,9 +609,9 @@ pub(super) fn match_layered_displacement(
         let direction = dy.signum();
         let shift = dy.unsigned_abs() as usize;
         let (a, b) = if direction > 0 {
-            (&prev_grid, &curr_grid)
+            (prev_grid, curr_grid)
         } else {
-            (&curr_grid, &prev_grid)
+            (curr_grid, prev_grid)
         };
         if let Some(scored) = score_layered_candidate(a, b, &ctx, shift, direction, false) {
             refined.push(scored);

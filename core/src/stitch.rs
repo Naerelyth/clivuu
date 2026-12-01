@@ -5,7 +5,7 @@ use crate::image_ops::{MAX_PIXELS, Result, load, save};
 use image::RgbaImage;
 use layered::match_layered_displacement;
 use serde::Serialize;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 const SAMPLES: usize = 128;
 const BAND: usize = SAMPLES / 4;
 const FINE_BANDS: usize = 8;
@@ -26,6 +26,16 @@ pub struct Profile {
     valid: Option<Vec<u128>>,
     texture: Vec<u128>,
     pub(super) excluded: Vec<crate::scrolling::ExcludedRect>,
+    dense_grid: OnceLock<layered::DenseGrid>,
+}
+
+fn sample_columns(width: u32) -> [u32; SAMPLES] {
+    let max_x = f64::from(width.saturating_sub(1));
+    let mut cols = [0u32; SAMPLES];
+    for (i, slot) in cols.iter_mut().enumerate() {
+        *slot = (max_x * i as f64 / (SAMPLES - 1) as f64).round() as u32;
+    }
+    cols
 }
 
 impl Profile {
@@ -33,14 +43,27 @@ impl Profile {
         Self::from_arc(Arc::new(image))
     }
     pub fn from_arc(image: Arc<RgbaImage>) -> Self {
-        let rows: Vec<_> = (0..image.height())
+        let (width, height) = image.dimensions();
+        if width == 0 || height == 0 {
+            return Self {
+                image,
+                rows: Vec::new(),
+                valid: None,
+                texture: Vec::new(),
+                excluded: Vec::new(),
+                dense_grid: OnceLock::new(),
+            };
+        }
+        let cols = sample_columns(width);
+        let raw = image.as_raw();
+        let stride = width as usize * 4;
+        let rows: Vec<_> = (0..height as usize)
             .map(|y| {
+                let base = y * stride;
                 let mut row = [0; SAMPLES * 3];
-                for i in 0..SAMPLES {
-                    let x = (f64::from(image.width() - 1) * i as f64 / (SAMPLES - 1) as f64).round()
-                        as u32;
-                    let pixel = image.get_pixel(x, y);
-                    row[i * 3..i * 3 + 3].copy_from_slice(&pixel.0[..3]);
+                for (i, &x) in cols.iter().enumerate() {
+                    let px = base + x as usize * 4;
+                    row[i * 3..i * 3 + 3].copy_from_slice(&raw[px..px + 3]);
                 }
                 row
             })
@@ -72,7 +95,12 @@ impl Profile {
             valid: None,
             texture,
             excluded: Vec::new(),
+            dense_grid: OnceLock::new(),
         }
+    }
+    fn dense_grid(&self) -> &layered::DenseGrid {
+        self.dense_grid
+            .get_or_init(|| layered::DenseGrid::new(self))
     }
     pub(crate) fn masked(image: RgbaImage, excluded: &[crate::scrolling::ExcludedRect]) -> Self {
         Self::masked_arc(Arc::new(image), excluded)
@@ -82,18 +110,16 @@ impl Profile {
         excluded: &[crate::scrolling::ExcludedRect],
     ) -> Self {
         let mut profile = Self::from_arc(image);
-        if !excluded.is_empty() {
+        if !excluded.is_empty() && profile.image.width() > 0 && profile.image.height() > 0 {
+            let cols = sample_columns(profile.image.width());
             profile.excluded = excluded.to_vec();
             profile.valid = Some(
                 (0..profile.image.height())
                     .map(|y| {
-                        let mut valid = 0;
-                        for i in 0..SAMPLES {
-                            let x = ((profile.image.width() - 1) as f64 * i as f64
-                                / (SAMPLES - 1) as f64)
-                                .round() as u32;
+                        let mut valid = 0u128;
+                        for (i, &x) in cols.iter().enumerate() {
                             if !excluded.iter().any(|r| r.contains(x, y)) {
-                                valid |= 1 << i;
+                                valid |= 1u128 << i;
                             }
                         }
                         valid
@@ -653,11 +679,21 @@ fn match_displacement(
     // directions before a candidate may participate in confidence decisions.
     let maximum = body.saturating_sub(24.max(body / 3));
     let mut ranked = Vec::new();
+    let mut rows_scratch = Vec::with_capacity(body);
     let directions: &[i64] = if bidirectional { &[1, -1] } else { &[1] };
     for &direction in directions {
         for shift in 1..=maximum {
             if let Some(score) = candidate_score(
-                previous, current, &filter, top, bottom, shift, direction, 64, None,
+                previous,
+                current,
+                &filter,
+                top,
+                bottom,
+                shift,
+                direction,
+                64,
+                None,
+                &mut rows_scratch,
             ) {
                 ranked.push(Candidate {
                     shift: shift as i64 * direction,
@@ -693,6 +729,7 @@ fn match_displacement(
             candidate.shift.signum(),
             usize::MAX,
             Some(bound),
+            &mut rows_scratch,
         ) {
             let error = score.error;
             bound = bound.min(error + 0.05_f64.max(error * 0.15));
@@ -815,21 +852,23 @@ fn candidate_score(
     direction: i64,
     samples: usize,
     bound: Option<f64>,
+    rows: &mut Vec<(usize, usize, u128)>,
 ) -> Option<Score> {
-    let rows: Vec<_> = (top..bottom - shift)
-        .filter_map(|y| {
-            let (ay, by) = if direction > 0 {
-                (y + shift, y)
-            } else {
-                (y, y + shift)
-            };
-            let valid = a.texture_valid(ay) & b.texture_valid(by);
-            // A texture sample and both of its neighbours must be unoccluded.
-            let valid = valid & ((valid << 1) | 1) & ((valid >> 1) | (1u128 << 127));
-            let mask = (a.texture[ay] | b.texture[by]) & valid & filter.valid_at(ay, by);
-            (mask != 0).then_some((ay, by, mask))
-        })
-        .collect();
+    rows.clear();
+    for y in top..bottom - shift {
+        let (ay, by) = if direction > 0 {
+            (y + shift, y)
+        } else {
+            (y, y + shift)
+        };
+        let valid = a.texture_valid(ay) & b.texture_valid(by);
+        // A texture sample and both of its neighbours must be unoccluded.
+        let valid = valid & ((valid << 1) | 1) & ((valid >> 1) | (1u128 << 127));
+        let mask = (a.texture[ay] | b.texture[by]) & valid & filter.valid_at(ay, by);
+        if mask != 0 {
+            rows.push((ay, by, mask));
+        }
+    }
     let min_span = ((bottom - top - shift) / 2).clamp(12, 24);
     if rows.len() < 8 || rows.last()?.0 - rows[0].0 < min_span {
         return None;
@@ -840,7 +879,7 @@ fn candidate_score(
         return None;
     }
     let mut all_band_pixels = [0u64; FINE_BANDS];
-    for &(_, _, mask) in &rows {
+    for &(_, _, mask) in rows.iter() {
         for (band, slot) in all_band_pixels.iter_mut().enumerate() {
             *slot += u64::from((mask & band_bits(band)).count_ones());
         }
