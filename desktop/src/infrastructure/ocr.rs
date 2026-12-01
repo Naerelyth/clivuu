@@ -21,18 +21,21 @@ use clivuu_core::{
 use gtk::{gio, glib};
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, Seek, SeekFrom},
     os::{
         fd::FromRawFd,
-        unix::{fs::PermissionsExt, process::CommandExt},
+        unix::{
+            fs::{OpenOptionsExt, PermissionsExt},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -52,10 +55,12 @@ fn resolve_worker_entry() -> WorkerEntry {
             && fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111) != 0)
     };
 
-    if let Some(appdir) = std::env::var_os("APPDIR").map(PathBuf::from) {
-        let bundled_cli = appdir.join("usr/bin/clivuu");
-        if is_exec(&bundled_cli) {
-            return WorkerEntry::Cli(bundled_cli);
+    for var in ["CLIVUU_APPIMAGE_ROOT", "APPDIR"] {
+        if let Some(appdir) = std::env::var_os(var).map(PathBuf::from) {
+            let bundled_cli = appdir.join("usr/bin/clivuu");
+            if is_exec(&bundled_cli) {
+                return WorkerEntry::Cli(bundled_cli);
+            }
         }
     }
     if let Some(cli) = std::env::var_os("CLIVUU_BINARY").map(PathBuf::from)
@@ -109,6 +114,7 @@ fn create_anonymous_file(label: &std::ffi::CStr) -> io::Result<File> {
         .read(true)
         .write(true)
         .create_new(true)
+        .mode(0o600)
         .open(&path)?;
     let _ = fs::remove_file(&path);
     Ok(file)
@@ -243,11 +249,19 @@ struct ActiveJob {
     cancel: Arc<AtomicBool>,
 }
 
+type Listener = dyn Fn();
+
+#[must_use = "Retain this subscription while observing OCR download state changes"]
+pub struct OcrSubscription {
+    _callback: Rc<Listener>,
+}
+
 /// Shared UI-thread coordinator for explicit user-initiated OCR model and ONNX Runtime downloads.
 pub struct OcrDownloadManager {
     jobs: RefCell<HashMap<String, ActiveJob>>,
+    runtime_bundles: RefCell<HashSet<String>>,
     states: RefCell<HashMap<String, DownloadState>>,
-    listeners: RefCell<Vec<Box<dyn Fn()>>>,
+    listeners: RefCell<Vec<Weak<Listener>>>,
 }
 
 impl Default for OcrDownloadManager {
@@ -266,6 +280,7 @@ impl OcrDownloadManager {
     pub fn new() -> Self {
         let this = Self {
             jobs: RefCell::new(HashMap::new()),
+            runtime_bundles: RefCell::new(HashSet::new()),
             states: RefCell::new(HashMap::new()),
             listeners: RefCell::new(Vec::new()),
         };
@@ -280,29 +295,47 @@ impl OcrDownloadManager {
         INSTANCE.with(Rc::clone)
     }
 
-    pub fn connect_changed(&self, callback: impl Fn() + 'static) {
-        self.listeners.borrow_mut().push(Box::new(callback));
+    pub fn connect_changed(&self, callback: impl Fn() + 'static) -> OcrSubscription {
+        let callback: Rc<Listener> = Rc::new(callback);
+        let mut listeners = self.listeners.borrow_mut();
+        listeners.retain(|w| w.strong_count() > 0);
+        listeners.push(Rc::downgrade(&callback));
+        OcrSubscription {
+            _callback: callback,
+        }
     }
 
     fn notify(&self) {
-        for listener in self.listeners.borrow().iter() {
+        let callbacks: Vec<_> = {
+            let mut listeners = self.listeners.borrow_mut();
+            listeners.retain(|w| w.strong_count() > 0);
+            listeners.iter().filter_map(Weak::upgrade).collect()
+        };
+        for listener in callbacks {
             listener();
         }
+    }
+
+    fn runtime_downloading(&self) -> bool {
+        self.jobs.borrow().contains_key("runtime") || !self.runtime_bundles.borrow().is_empty()
     }
 
     pub fn refresh_states(&self) {
         let mut states = self.states.borrow_mut();
         let active_jobs = self.jobs.borrow();
+        let runtime_busy =
+            active_jobs.contains_key("runtime") || !self.runtime_bundles.borrow().is_empty();
         let rt_installed = find_onnxruntime_library().is_some();
-        if !active_jobs.contains_key("runtime") {
-            states.insert(
-                "runtime".to_owned(),
-                if rt_installed {
-                    DownloadState::Installed
-                } else {
-                    DownloadState::Idle
-                },
-            );
+        if !runtime_busy {
+            let next_rt = if rt_installed {
+                DownloadState::Installed
+            } else {
+                match states.get("runtime") {
+                    Some(DownloadState::Failed(msg)) => DownloadState::Failed(msg.clone()),
+                    _ => DownloadState::Idle,
+                }
+            };
+            states.insert("runtime".to_owned(), next_rt);
         }
         for spec in MODELS {
             if active_jobs.contains_key(spec.id) {
@@ -383,6 +416,7 @@ impl OcrDownloadManager {
             .borrow_mut()
             .insert(key.clone(), DownloadState::Downloading(0));
         if need_runtime {
+            self.runtime_bundles.borrow_mut().insert(key.clone());
             self.states
                 .borrow_mut()
                 .insert("runtime".to_owned(), DownloadState::Downloading(0));
@@ -413,6 +447,7 @@ impl OcrDownloadManager {
                 match msg {
                     Ok(100) => {
                         manager.jobs.borrow_mut().remove(&key);
+                        manager.runtime_bundles.borrow_mut().remove(&key);
                         manager.refresh_states();
                         manager.notify();
                         break;
@@ -434,6 +469,7 @@ impl OcrDownloadManager {
                     }
                     Err(err) => {
                         manager.jobs.borrow_mut().remove(&key);
+                        manager.runtime_bundles.borrow_mut().remove(&key);
                         if cancelled {
                             manager
                                 .states
@@ -456,7 +492,7 @@ impl OcrDownloadManager {
 
     /// Explicitly start downloading ONNX Runtime standalone.
     pub fn start_runtime_download(self: &Rc<Self>, mirror: &str) {
-        if self.jobs.borrow().contains_key("runtime") {
+        if self.runtime_downloading() {
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -531,6 +567,7 @@ impl OcrDownloadManager {
         if let Some(job) = self.jobs.borrow_mut().remove(id) {
             job.cancel.store(true, Ordering::Relaxed);
         }
+        self.runtime_bundles.borrow_mut().remove(id);
         self.states
             .borrow_mut()
             .insert(id.to_owned(), DownloadState::Idle);
@@ -542,6 +579,7 @@ impl OcrDownloadManager {
         for (_, job) in self.jobs.borrow_mut().drain() {
             job.cancel.store(true, Ordering::Relaxed);
         }
+        self.runtime_bundles.borrow_mut().clear();
     }
 
     pub fn remove_model(&self, model_id: &str) -> Result<(), String> {
@@ -642,6 +680,16 @@ fn run_bundle_download(
     Ok(())
 }
 
+fn path_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(path.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
 fn download_and_extract_runtime(
     dist: &RuntimeDistribution,
     mirror: &str,
@@ -651,6 +699,11 @@ fn download_and_extract_runtime(
     let root = runtime_root().map_err(|e| e.to_string())?;
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let installed = root.join("installed");
+    let lock = path_lock(&installed);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if cancel.load(Ordering::Relaxed) {
+        return Err(t("Operation cancelled"));
+    }
     if assets::verify_runtime_dir(&installed, dist).is_ok() {
         on_bytes(dist.archive.size, dist.archive.size);
         return Ok(());
@@ -671,13 +724,24 @@ fn download_and_extract_runtime(
         let _ = fs::remove_dir_all(&stage);
         return Err(t("Operation cancelled"));
     }
-    if installed.exists() {
-        let _ = fs::remove_dir_all(&installed);
+    let backup = root.join(format!("backup-{}", glib::uuid_string_random()));
+    let had_installed = installed.exists();
+    if had_installed {
+        fs::rename(&installed, &backup).map_err(|e| {
+            let _ = fs::remove_dir_all(&stage);
+            e.to_string()
+        })?;
     }
-    fs::rename(&stage, &installed).map_err(|e| {
+    if let Err(e) = fs::rename(&stage, &installed) {
+        if had_installed {
+            let _ = fs::rename(&backup, &installed);
+        }
         let _ = fs::remove_dir_all(&stage);
-        e.to_string()
-    })?;
+        return Err(e.to_string());
+    }
+    if had_installed {
+        let _ = fs::remove_dir_all(&backup);
+    }
     let _ = fs::remove_file(&archive_path);
     Ok(())
 }
@@ -689,9 +753,18 @@ fn fetch_verified_asset(
     cancel: &AtomicBool,
     on_bytes: impl Fn(u64),
 ) -> Result<PathBuf, String> {
+    let final_path = dir.join(asset.file);
+    let lock = path_lock(&final_path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if cancel.load(Ordering::Relaxed) {
+        return Err(t("Operation cancelled"));
+    }
+    if verify_asset(&final_path, asset).is_ok() {
+        on_bytes(asset.size);
+        return Ok(final_path);
+    }
     let curl = glib::find_program_in_path("curl")
         .ok_or_else(|| t("Install curl to download OCR models, or place model files manually"))?;
-    let final_path = dir.join(asset.file);
     let part_path = dir.join(format!("{}.part", asset.file));
 
     let mut last_error = t("Download failed");
@@ -792,11 +865,16 @@ fn fetch_verified_asset(
                     } else {
                         stderr_msg.trim().to_owned()
                     };
+                    let _ = fs::remove_file(&part_path);
+                    if resume && attempt == 0 {
+                        continue;
+                    }
                     break;
                 }
                 Err(e) => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = fs::remove_file(&part_path);
                     last_error = e;
                     break;
                 }

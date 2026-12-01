@@ -771,6 +771,26 @@ mod tests {
                     }
                     assert!(script.contains("dark"));
                     assert!(script.contains("light"));
+                    if shell == Shell::Fish {
+                        assert!(
+                            !script.contains("not __fish_seen_subcommand_from start snip scroll record paste group toggle-images config status exit version help"),
+                            "fish help completion must not exclude itself"
+                        );
+                        assert!(
+                            script.contains("-s o -l output -r -F -a '"),
+                            "fish -o/--output must preserve file completion alongside named targets"
+                        );
+                    }
+                    if shell == Shell::Bash {
+                        assert!(script.contains("\"$prev\" == \"--color\""));
+                        assert!(script.contains("\"$prev\" == \"--move-to\""));
+                    }
+                    if shell == Shell::Zsh {
+                        assert!(script.contains("help_config_subs"));
+                        assert!(script.contains("--color["));
+                        assert!(script.contains(":(none)"));
+                        assert!(script.contains(":(default)"));
+                    }
                 }
                 other => panic!("unexpected action: {other:?}"),
             }

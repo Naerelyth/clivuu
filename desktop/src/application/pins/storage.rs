@@ -56,13 +56,15 @@ impl Pins {
                 images.push((pin.id, revision, None));
                 continue;
             }
-            let (revision, image, cached, scene) = {
+            let (revision, editor_revision, image, cached, scene) = {
                 let data = self.data.borrow();
                 let d = data
                     .get(&pin.id)
                     .ok_or_else(|| t("Invalid saved pin data"))?;
+                let editor_revision = d.editor.as_ref().map_or(0, |c| c.borrow().revision());
                 (
-                    d.version + d.editor.as_ref().map_or(0, |c| c.borrow().revision()),
+                    d.version + editor_revision,
+                    editor_revision,
                     d.image.pixels.clone(),
                     d.stored.clone(),
                     d.views.first().map(|v| v.scene().clone()),
@@ -70,7 +72,7 @@ impl Pins {
             };
             let pixels = if let Some((_, pixels)) = cached.filter(|(r, _)| *r == revision) {
                 pixels
-            } else if revision == 0 || scene.is_none() {
+            } else if editor_revision == 0 {
                 image
             } else if let Some(scene) = scene {
                 let renderer = self
@@ -85,7 +87,9 @@ impl Pins {
                     .map_err(|e| format!("{e:?}"))?
                     .pixels
             } else {
-                return Err(t("Invalid saved pin data"));
+                // Defer saving until views are rebuilt so unbaked annotations
+                // are never overwritten with the unannotated base image.
+                return Ok(None);
             };
             // Keep the export revision with its exact immutable pixels. A later
             // edit cannot cause metadata to claim that stale pixels are current.

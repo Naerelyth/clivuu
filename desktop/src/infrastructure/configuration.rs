@@ -113,12 +113,14 @@ impl Configuration {
 
     fn appearance(&self) {
         let values = self.values.borrow();
-        clivuu_core::i18n::initialize(values["language"].as_str());
-        adw::StyleManager::default().set_color_scheme(match values["theme"].as_str() {
-            Some("light") => adw::ColorScheme::ForceLight,
-            Some("dark") => adw::ColorScheme::ForceDark,
-            _ => adw::ColorScheme::Default,
-        });
+        clivuu_core::i18n::initialize(values.get("language").and_then(Value::as_str));
+        adw::StyleManager::default().set_color_scheme(
+            match values.get("theme").and_then(Value::as_str) {
+                Some("light") => adw::ColorScheme::ForceLight,
+                Some("dark") => adw::ColorScheme::ForceDark,
+                _ => adw::ColorScheme::Default,
+            },
+        );
     }
     fn notify(&self) {
         self.appearance();
@@ -172,6 +174,21 @@ impl Configuration {
         )));
     }
     pub async fn flush(self: &Rc<Self>) -> Result<(), String> {
+        struct FlushGuard {
+            config: Rc<Configuration>,
+            in_flight: Option<Values>,
+        }
+        impl Drop for FlushGuard {
+            fn drop(&mut self) {
+                if let Some(changes) = self.in_flight.take() {
+                    let newer = self.config.pending.take();
+                    let mut pending = changes;
+                    pending.extend(newer);
+                    self.config.pending.replace(pending);
+                }
+                self.config.writing.set(false);
+            }
+        }
         while self.writing.get() {
             glib::timeout_future(std::time::Duration::from_millis(10)).await;
         }
@@ -179,9 +196,14 @@ impl Configuration {
             return Ok(());
         }
         self.writing.set(true);
+        let mut guard = FlushGuard {
+            config: Rc::clone(self),
+            in_flight: None,
+        };
         while !self.pending.borrow().is_empty() {
             let changes = self.pending.take();
             let batch = changes.clone();
+            guard.in_flight = Some(changes);
             let task = self.pool.submit(move |_| {
                 config::path()
                     .and_then(|p| config::apply_file(&p, batch))
@@ -190,25 +212,21 @@ impl Configuration {
             let result = match task {
                 Ok(task) => task.result().await.map_err(|e| e.to_string()),
                 Err(TaskError::Busy) => {
-                    let newer = self.pending.take();
-                    let mut pending = changes;
-                    pending.extend(newer);
-                    self.pending.replace(pending);
+                    if let Some(changes) = guard.in_flight.take() {
+                        let newer = self.pending.take();
+                        let mut pending = changes;
+                        pending.extend(newer);
+                        self.pending.replace(pending);
+                    }
                     glib::timeout_future(std::time::Duration::from_millis(75)).await;
                     continue;
                 }
                 Err(e) => Err(e.to_string()),
             };
-            if let Err(e) = result {
-                let newer = self.pending.take();
-                let mut pending = changes;
-                pending.extend(newer);
-                self.pending.replace(pending);
-                self.writing.set(false);
-                return Err(e);
-            }
+            result?;
+            guard.in_flight = None;
         }
-        self.writing.set(false);
+        drop(guard);
         self.reload();
         Ok(())
     }

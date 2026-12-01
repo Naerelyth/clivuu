@@ -89,6 +89,7 @@ pub struct CaptureDocument {
     ocr_quick_copy: Cell<bool>,
     ocr_text_pin: RefCell<Option<String>>,
     ocr_confirmed_text: RefCell<Option<String>>,
+    ocr_subscription: RefCell<Option<crate::infrastructure::ocr::OcrSubscription>>,
     live_config: RefCell<Option<Rc<Configuration>>>,
     dark: Cell<bool>,
     scan_animating: Cell<bool>,
@@ -416,6 +417,7 @@ impl CaptureDocument {
             ocr_quick_copy: Cell::new(false),
             ocr_text_pin: RefCell::new(None),
             ocr_confirmed_text: RefCell::new(None),
+            ocr_subscription: RefCell::new(None),
             live_config: RefCell::new(None),
             dark: Cell::new(true),
             scan_animating: Cell::new(false),
@@ -423,7 +425,7 @@ impl CaptureDocument {
             purpose: Cell::new(Purpose::Screenshot),
         });
         let weak = Rc::downgrade(&this);
-        OcrDownloadManager::shared().connect_changed(move || {
+        let sub = OcrDownloadManager::shared().connect_changed(move || {
             let Some(doc) = weak.upgrade() else {
                 return;
             };
@@ -437,6 +439,7 @@ impl CaptureDocument {
                 }
             }
         });
+        this.ocr_subscription.replace(Some(sub));
         this
     }
     pub fn set_area(&self, rect: Bounds) {

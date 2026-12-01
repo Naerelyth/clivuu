@@ -8,12 +8,42 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+fn is_not_ready_error(error: &zbus::Error) -> bool {
+    matches!(
+        error,
+        zbus::Error::MethodError(name, _, _)
+            if matches!(
+                name.as_str(),
+                "org.freedesktop.DBus.Error.UnknownMethod"
+                    | "org.freedesktop.DBus.Error.UnknownObject"
+            )
+    )
+}
+
+fn await_ready(proxy: &zbus::blocking::Proxy<'_>) -> Result<String> {
+    // GApplication owns the bus name before its startup handler exports
+    // Desktop1. Probe only the read-only status method during that interval;
+    // retrying the requested operation could duplicate a capture or import.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = json!({"protocol":protocol::VERSION,"command":"status"}).to_string();
+    loop {
+        match proxy.call("Execute", &status) {
+            Ok(reply) => return Ok(reply),
+            Err(error) if is_not_ready_error(&error) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 pub fn execute(request: Value) -> Result<()> {
     let connection = zbus::blocking::connection::Builder::session()?
         .method_timeout(Duration::from_secs(7200))
         .build()?;
     let bus = zbus::blocking::fdo::DBusProxy::new(&connection)?;
-    if !bus.name_has_owner(protocol::DESKTOP_DESTINATION.try_into()?)? {
+    let spawned = !bus.name_has_owner(protocol::DESKTOP_DESTINATION.try_into()?)?;
+    if spawned {
         if request["command"] == "status" {
             println!(
                 "{}",
@@ -60,31 +90,25 @@ pub fn execute(request: Value) -> Result<()> {
         protocol::OBJECT_PATH,
         protocol::INTERFACE,
     )?;
-    // GApplication owns the bus name before its startup handler exports
-    // Desktop1. Probe only the read-only status method during that interval;
-    // retrying the requested operation could duplicate a capture or import.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let status = json!({"protocol":protocol::VERSION,"command":"status"}).to_string();
-    let ready: String = loop {
-        match proxy.call("Execute", &status) {
-            Ok(reply) => break reply,
-            Err(zbus::Error::MethodError(name, _, _))
-                if matches!(
-                    name.as_str(),
-                    "org.freedesktop.DBus.Error.UnknownMethod"
-                        | "org.freedesktop.DBus.Error.UnknownObject"
-                ) && Instant::now() < deadline =>
-            {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => return Err(error.into()),
+    if spawned || request["command"] == "status" {
+        let ready = await_ready(&proxy)?;
+        if request["command"] == "status" {
+            println!("{ready}");
+            return Ok(());
         }
-    };
-    if request["command"] == "status" {
-        println!("{ready}");
+        let reply: String = proxy.call("Execute", &(request.to_string(),))?;
+        println!("{reply}");
         return Ok(());
     }
-    let reply: String = proxy.call("Execute", &(request.to_string(),))?;
+    let payload = request.to_string();
+    let reply: String = match proxy.call("Execute", &(payload.as_str(),)) {
+        Ok(reply) => reply,
+        Err(error) if is_not_ready_error(&error) => {
+            await_ready(&proxy)?;
+            proxy.call("Execute", &(payload.as_str(),))?
+        }
+        Err(error) => return Err(error.into()),
+    };
     println!("{reply}");
     Ok(())
 }

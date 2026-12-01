@@ -18,9 +18,12 @@ pub(super) async fn image(
     if repairs.is_empty() {
         return Err(error);
     }
-    controls.prepare_finish().await?;
+    cancellable_ui(controls.prepare_finish(), token).await?;
     let mut result = Err(error);
     for request in repairs {
+        if token.is_cancelled() {
+            return Err(t("Operation cancelled"));
+        }
         // Moving back may leave a masked tail outside the current selection.
         // Core verifies the recorded visible pixels at this original geometry
         // before filling a hole; this never changes document navigation.
@@ -31,6 +34,10 @@ pub(super) async fn image(
             reader.clean_image(request.viewport, pool, token).await?
         } else {
             let reader = open(connection, pool, request.viewport, outputs, token, false).await?;
+            if token.is_cancelled() {
+                reader.close(pool).await;
+                return Err(t("Operation cancelled"));
+            }
             let pixels = reader.image(request.viewport, pool, token).await;
             reader.close(pool).await;
             pixels?

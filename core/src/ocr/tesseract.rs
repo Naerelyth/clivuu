@@ -557,13 +557,13 @@ mod tsv_safety_tests {
 
     #[test]
     fn negative_out_of_bounds_and_nan_tsv_rows_are_ignored_without_panicking() {
-        let tsv = "\
-level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext
-5\t1\t1\t1\t1\t1\t-50\t10\t20\t12\t95\toffscreen
-5\t1\t1\t1\t1\t2\tNaN\t10\t20\t12\t95\tnan_left
-5\t1\t1\t1\t1\t3\t10\t10\tNaN\t12\t95\tnan_width
-5\t1\t1\t1\t1\t4\t10\t10\t30\t12\t95\tvalid
-";
+        let tsv = concat!(
+            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n",
+            "5\t1\t1\t1\t1\t1\t-50\t10\t20\t12\t95\toffscreen\n",
+            "5\t1\t1\t1\t1\t2\tNaN\t10\t20\t12\t95\tnan_left\n",
+            "5\t1\t1\t1\t1\t3\t10\t10\tNaN\t12\t95\tnan_width\n",
+            "5\t1\t1\t1\t1\t4\t10\t10\t30\t12\t95\tvalid\n",
+        );
         let lines = parse_tsv_lines(tsv, 200.0, 100.0);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].text, "valid");

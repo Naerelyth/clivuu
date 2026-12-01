@@ -192,6 +192,14 @@ async fn close(source: &mut Option<RegionSource>, pool: &Rc<TaskPool>) {
         source.close(pool).await;
     }
 }
+pub(super) async fn cancellable_ui<T>(
+    future: impl std::future::Future<Output = Result<T, String>>,
+    token: &gio::Cancellable,
+) -> Result<T, String> {
+    gio::CancellableFuture::new(future, token.clone())
+        .await
+        .map_err(|_| t("Operation cancelled"))?
+}
 #[expect(
     clippy::too_many_arguments,
     reason = "Coordinates one document with independent platform and presentation owners"
@@ -314,757 +322,814 @@ pub async fn run(
             };
         }
     };
-    let result = gio::CancellableFuture::new(
-        async {
-            let mut capturing = true;
-            let mut automatic = false;
-            let mut auto_driver = AutoScrollDriver::new(rect, axis);
-            let mut last_inject: Option<Instant> = None;
-            let mut pulse_step_px: u32 = 0;
-            let mut last_pointer: Option<[f64; 2]> = None;
-            let mut last_sampled: Option<(Arc<RgbaImage>, Vec<Bounds>)> = None;
-            let now = Instant::now();
-            let mut next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
-            let mut next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
-            let mut next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
-            loop {
-                if source
-                    .as_ref()
-                    .is_some_and(|s| s.session.scope.token.is_cancelled())
-                {
-                    // Source permission can end independently of the operation.
-                    // Retain committed frames and leave export/cancel responsive.
-                    capturing = false;
+    // Cooperative cancellation only: never wrap `open()` or `Session::automatic()`
+    // in an outer `CancellableFuture` that drops the future before D-Bus returns the
+    // owned session path, or server-side ScreenCast/RemoteDesktop sessions leak.
+    let result: Result<Option<Captured>, String> = async {
+        let mut capturing = true;
+        let mut automatic = false;
+        let mut auto_driver = AutoScrollDriver::new(rect, axis);
+        let mut last_inject: Option<Instant> = None;
+        let mut pulse_step_px: u32 = 0;
+        let mut last_pointer: Option<[f64; 2]> = None;
+        let mut last_sampled: Option<(Arc<RgbaImage>, Vec<Bounds>)> = None;
+        let now = Instant::now();
+        let mut next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
+        let mut next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
+        let mut next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
+        loop {
+            if token.is_cancelled() {
+                return Ok(None);
+            }
+            if source
+                .as_ref()
+                .is_some_and(|s| s.session.scope.token.is_cancelled())
+            {
+                // Source permission can end independently of the operation.
+                // Retain committed frames and leave export/cancel responsive.
+                capturing = false;
+                automatic = false;
+                last_inject = None;
+                pulse_step_px = 0;
+                last_pointer = None;
+                last_sampled = None;
+                close(&mut source, &pool).await;
+                controls.auto_waiting(false);
+                controls.message(&t("Operation cancelled"));
+                controls.state(progress, axis, capturing, automatic, auto_crop);
+            }
+            let command = if let Ok(command) = rx.try_recv() {
+                command
+            } else if capturing && controls.sampling_allowed() && {
+                let now = Instant::now();
+                if automatic {
+                    now >= next_auto
+                } else {
+                    now >= next_min
+                        && (source.is_none()
+                            || last_sampled.is_none()
+                            || source.as_ref().is_some_and(|s| s.has_pending_frame())
+                            || now >= next_fallback)
+                }
+            } {
+                Command::Sample
+            } else {
+                let now = Instant::now();
+                let deadline = if !capturing || !controls.sampling_allowed() {
+                    source
+                        .as_ref()
+                        .map(|_| now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS))
+                } else if automatic {
+                    Some(next_auto)
+                } else if now < next_min {
+                    Some(next_min)
+                } else {
+                    Some(next_fallback)
+                };
+                let notifier =
+                    (!automatic && capturing && controls.sampling_allowed() && now >= next_min)
+                        .then(|| source.as_ref().map(|s| s.notifier()))
+                        .flatten();
+                let mut recv_cmd = std::pin::pin!(rx.recv());
+                let mut recv_frame = notifier.map(|n| Box::pin(async move { n.recv().await }));
+                let mut timer = deadline
+                    .map(|d| Box::pin(glib::timeout_future(d.saturating_duration_since(now))));
+                let mut cancelled = std::pin::pin!(gio::CancellableFuture::new(
+                    std::future::pending::<()>(),
+                    token.clone(),
+                ));
+                let received = std::future::poll_fn(|cx| {
+                    use std::task::Poll;
+                    if cancelled.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(Some(Command::Cancel));
+                    }
+                    if let Poll::Ready(res) = recv_cmd.as_mut().poll(cx) {
+                        return Poll::Ready(res.ok());
+                    }
+                    if let Some(frame_fut) = recv_frame.as_mut()
+                        && let Poll::Ready(_) = frame_fut.as_mut().poll(cx)
+                    {
+                        return Poll::Ready(None);
+                    }
+                    if let Some(timer_fut) = timer.as_mut()
+                        && let Poll::Ready(_) = timer_fut.as_mut().poll(cx)
+                    {
+                        return Poll::Ready(None);
+                    }
+                    Poll::Pending
+                })
+                .await;
+                if let Some(command) = received {
+                    command
+                } else {
+                    continue;
+                }
+            };
+            match command {
+                Command::Cancel => return Ok(None),
+                Command::Output(action) => {
                     automatic = false;
                     last_inject = None;
                     pulse_step_px = 0;
                     last_pointer = None;
-                    last_sampled = None;
-                    close(&mut source, &pool).await;
-                    controls.auto_waiting(false);
-                    controls.message(&t("Operation cancelled"));
-                    controls.state(progress, axis, capturing, automatic, auto_crop);
-                }
-                let command = if let Ok(command) = rx.try_recv() {
-                    command
-                } else if capturing && controls.sampling_allowed() && {
-                    let now = Instant::now();
-                    if automatic {
-                        now >= next_auto
-                    } else {
-                        now >= next_min
-                            && (source.is_none()
-                                || last_sampled.is_none()
-                                || source.as_ref().is_some_and(|s| s.has_pending_frame())
-                                || now >= next_fallback)
-                    }
-                } {
-                    Command::Sample
-                } else {
-                    let now = Instant::now();
-                    let deadline = if !capturing || !controls.sampling_allowed() {
-                        source
-                            .as_ref()
-                            .map(|_| now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS))
-                    } else if automatic {
-                        Some(next_auto)
-                    } else if now < next_min {
-                        Some(next_min)
-                    } else {
-                        Some(next_fallback)
-                    };
-                    let notifier =
-                        (!automatic && capturing && controls.sampling_allowed() && now >= next_min)
-                            .then(|| source.as_ref().map(|s| s.notifier()))
-                            .flatten();
-                    let mut recv_cmd = std::pin::pin!(rx.recv());
-                    let mut recv_frame = notifier.map(|n| Box::pin(async move { n.recv().await }));
-                    let mut timer = deadline
-                        .map(|d| Box::pin(glib::timeout_future(d.saturating_duration_since(now))));
-                    let received = std::future::poll_fn(|cx| {
-                        use std::task::Poll;
-                        if let Poll::Ready(res) = recv_cmd.as_mut().poll(cx) {
-                            return Poll::Ready(res.ok());
-                        }
-                        if let Some(frame_fut) = recv_frame.as_mut()
-                            && let Poll::Ready(_) = frame_fut.as_mut().poll(cx)
-                        {
-                            return Poll::Ready(None);
-                        }
-                        if let Some(timer_fut) = timer.as_mut()
-                            && let Poll::Ready(_) = timer_fut.as_mut().poll(cx)
-                        {
-                            return Poll::Ready(None);
-                        }
-                        Poll::Pending
-                    })
+                    capturing = false;
+                    // Export the committed document first. A complete capture must
+                    // not depend on a new portal/reader, paint timing or a further
+                    // successful match. Repair a masked viewport only when needed.
+                    let final_image = completion::image(
+                        connection,
+                        &pool,
+                        &document,
+                        &controls,
+                        &fallback_outputs,
+                        &mut source,
+                        token,
+                    )
                     .await;
-                    if let Some(command) = received {
-                        command
-                    } else {
-                        continue;
+                    close(&mut source, &pool).await;
+                    match final_image {
+                        Ok(pixels) => {
+                            controls.dismiss();
+                            return Ok(Some(Captured {
+                                pixels,
+                                rect: document_rect,
+                                action,
+                            }));
+                        }
+                        Err(error) => {
+                            controls.sampling(false);
+                            controls.message(&error);
+                        }
                     }
-                };
-                match command {
-                    Command::Cancel => return Ok(None),
-                    Command::Output(action) => {
+                }
+                Command::AutoCrop(enabled) => {
+                    auto_crop = enabled;
+                    document.lock().unwrap().set_auto_crop(enabled);
+                    if let Some(config) = live.as_ref()
+                        && config
+                            .values()
+                            .get("scroll-auto-crop")
+                            .and_then(|v| v.as_bool())
+                            != Some(enabled)
+                    {
+                        let _ = config.set("scroll-auto-crop", serde_json::Value::Bool(enabled));
+                    }
+                }
+                Command::ToolbarMoved => {
+                    // A moving HUD invalidates the reader's cached frame, not
+                    // the user's image or authorization/automatic-scroll state.
+                    last_sampled = None;
+                    let refreshed = async {
+                        cancellable_ui(controls.present_changes(), token).await?;
+                        if let Some(reader) = source.as_mut() {
+                            reader.refresh(&pool).await?;
+                        }
+                        Ok::<_, String>(())
+                    }
+                    .await;
+                    controls.clear_closing_popup_exclusion();
+                    if token.is_cancelled() {
+                        return Ok(None);
+                    }
+                    if let Err(error) = refreshed {
+                        capturing = false;
                         automatic = false;
                         last_inject = None;
                         pulse_step_px = 0;
                         last_pointer = None;
-                        capturing = false;
-                        // Export the committed document first. A complete capture must
-                        // not depend on a new portal/reader, paint timing or a further
-                        // successful match. Repair a masked viewport only when needed.
-                        let final_image = completion::image(
-                            connection,
-                            &pool,
-                            &document,
-                            &controls,
-                            &fallback_outputs,
-                            &mut source,
-                            token,
-                        )
-                        .await;
                         close(&mut source, &pool).await;
-                        match final_image {
-                            Ok(pixels) => {
-                                controls.dismiss();
-                                return Ok(Some(Captured {
-                                    pixels,
-                                    rect: document_rect,
-                                    action,
-                                }));
+                        controls.auto_waiting(false);
+                        controls.message(&error);
+                    }
+                    let now = Instant::now();
+                    next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
+                    next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
+                    next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
+                }
+                Command::Axis(value) => {
+                    if value == axis {
+                        continue;
+                    }
+                    close(&mut source, &pool).await;
+                    automatic = false;
+                    last_inject = None;
+                    pulse_step_px = 0;
+                    last_pointer = None;
+                    controls.auto_waiting(false);
+                    axis = value;
+                    auto_driver = AutoScrollDriver::new(rect, axis);
+                    last_sampled = None;
+                    capturing = true;
+                    let mut next_doc = Document::new(axis, max_frames);
+                    next_doc.set_auto_crop(auto_crop);
+                    progress = next_doc.progress(false);
+                    document = Arc::new(Mutex::new(next_doc));
+                    document_rect = rect;
+                    controls.message("");
+                    let now = Instant::now();
+                    next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
+                    next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
+                    next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
+                }
+                Command::Region(region) => {
+                    close(&mut source, &pool).await;
+                    automatic = false;
+                    last_inject = None;
+                    pulse_step_px = 0;
+                    last_pointer = None;
+                    controls.auto_waiting(false);
+                    rect = region;
+                    auto_driver = AutoScrollDriver::new(rect, axis);
+                    last_sampled = None;
+                    capturing = true;
+                    let now = Instant::now();
+                    next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
+                    next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
+                    next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
+                }
+                Command::Reanchor => {
+                    if automatic {
+                        automatic = false;
+                        last_inject = None;
+                        pulse_step_px = 0;
+                        last_pointer = None;
+                        controls.auto_waiting(false);
+                        close(&mut source, &pool).await;
+                    }
+                    capturing = true;
+                    auto_driver = AutoScrollDriver::new(rect, axis);
+                    last_sampled = None;
+                    let reanchored = async {
+                        if source.is_none() {
+                            cancellable_ui(controls.present_changes(), token).await?;
+                            source = Some(
+                                open(connection, &pool, rect, &fallback_outputs, token, false)
+                                    .await?,
+                            );
+                            if progress.frames == 0 {
+                                document_rect = rect;
+                            }
+                        }
+                        if token.is_cancelled() {
+                            return Err(t("Operation cancelled"));
+                        }
+                        let pixels = source.as_ref().unwrap().image(rect, &pool, token).await?;
+                        let exclusions = controls.exclusions();
+                        let (updated, preview) = acquisition::reanchor(
+                            &document,
+                            pixels.clone(),
+                            rect,
+                            exclusions.clone(),
+                            &pool,
+                        )
+                        .await
+                        .map_err(|e| e.message)?;
+                        last_sampled = Some((pixels, exclusions));
+                        Ok::<_, String>((updated, preview))
+                    }
+                    .await;
+                    match reanchored {
+                        Ok((updated, preview)) => {
+                            progress = updated;
+                            if let Some(preview) = preview {
+                                controls.preview(preview, progress);
+                            }
+                            controls.message("");
+                        }
+                        Err(error) => controls.message(&error),
+                    }
+                    let now = Instant::now();
+                    next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
+                    next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
+                    next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
+                }
+                Command::Reset => {
+                    if automatic
+                        || source
+                            .as_ref()
+                            .is_some_and(|reader| reader.session.can_scroll())
+                    {
+                        close(&mut source, &pool).await;
+                    }
+                    automatic = false;
+                    last_inject = None;
+                    pulse_step_px = 0;
+                    last_pointer = None;
+                    controls.auto_waiting(false);
+                    auto_driver = AutoScrollDriver::new(rect, axis);
+                    last_sampled = None;
+                    capturing = true;
+                    controls.message("");
+                    let mut next_doc = Document::new(axis, max_frames);
+                    next_doc.set_auto_crop(auto_crop);
+                    let mut hid_hud = false;
+                    let restarted = async {
+                        hid_hud =
+                            cancellable_ui(controls.conceal_overlapping_hud(rect), token).await?;
+                        let pixels = if let Some(reader) = source.as_mut()
+                            && reader.covers(rect)
+                        {
+                            if hid_hud {
+                                let clean = reader.clean_image(rect, &pool, token).await?;
+                                reader.refresh(&pool).await?;
+                                clean
+                            } else {
+                                let rx_n = reader.notifier();
+                                while rx_n.try_recv().is_ok() {}
+                                reader.image(rect, &pool, token).await?
+                            }
+                        } else {
+                            close(&mut source, &pool).await;
+                            let reader =
+                                open(connection, &pool, rect, &fallback_outputs, token, false)
+                                    .await?;
+                            if token.is_cancelled() {
+                                reader.close(&pool).await;
+                                return Err(t("Operation cancelled"));
+                            }
+                            let initial = reader.initial_image(rect, &pool, token).await?;
+                            source = Some(reader);
+                            initial
+                        };
+                        let masks = if hid_hud {
+                            vec![]
+                        } else {
+                            controls.exclusions()
+                        };
+                        let next_arc = Arc::new(Mutex::new(next_doc));
+                        let (updated, preview, _) =
+                            acquisition::append(&next_arc, pixels, rect, masks, &pool)
+                                .await
+                                .map_err(|e| e.message)?;
+                        Ok::<_, String>((next_arc, updated, preview))
+                    }
+                    .await;
+                    if hid_hud {
+                        controls.restore_hud();
+                    }
+                    if token.is_cancelled() {
+                        return Ok(None);
+                    }
+                    match restarted {
+                        Ok((next_arc, updated, preview)) => {
+                            document = next_arc;
+                            document_rect = rect;
+                            progress = updated;
+                            if let Some(preview) = preview {
+                                controls.preview(preview, progress);
+                            }
+                            controls.message("");
+                        }
+                        Err(error) => {
+                            // Preserve previously verified document frames on restart error.
+                            capturing = false;
+                            close(&mut source, &pool).await;
+                            controls.message(&error);
+                        }
+                    }
+                    if hid_hud {
+                        let _ = cancellable_ui(controls.present_changes(), token).await;
+                    }
+                    let now = Instant::now();
+                    next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
+                    next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
+                    next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
+                }
+                Command::TrimStart | Command::TrimEnd => {
+                    let is_start = matches!(command, Command::TrimStart);
+                    last_sampled = None;
+                    let document = document.clone();
+                    let mut hid_hud = false;
+                    let mut need_present = false;
+                    let cropped = async {
+                        // The page may have moved after the last tick (or
+                        // while input interrupted an injected scroll).
+                        // Crop the visible viewport, never a stale preview.
+                        if let Some(reader) = source.as_ref() {
+                            let epoch = controls.input_epoch();
+                            if !controls.sampling_allowed() {
+                                return Err(t("Operation cancelled"));
+                            }
+                            let rx_n = reader.notifier();
+                            while rx_n.try_recv().is_ok() {}
+                            let pixels = reader.image(rect, &pool, token).await?;
+                            if !controls.sampling_allowed() || controls.input_epoch() != epoch {
+                                return Err(t("Operation cancelled"));
+                            }
+                            let (updated, preview, _) = acquisition::append(
+                                &document,
+                                pixels,
+                                rect,
+                                controls.exclusions(),
+                                &pool,
+                            )
+                            .await
+                            .map_err(|error| error.message)?;
+                            progress = updated;
+                            last_inject = None;
+                            pulse_step_px = 0;
+                            if let Some(preview) = preview {
+                                controls.preview(preview, progress);
+                            }
+                        }
+                        let (can_crop, need_clean) = {
+                            let doc = document.lock().unwrap();
+                            (
+                                doc.can_crop_to_view(is_start),
+                                doc.crop_needs_clean_anchor(is_start),
+                            )
+                        };
+                        if !can_crop {
+                            return Ok(None);
+                        }
+                        if need_clean
+                            && let Some(reader) = source.as_mut()
+                            && reader.covers(rect)
+                        {
+                            hid_hud = cancellable_ui(controls.conceal_overlapping_hud(rect), token)
+                                .await?;
+                            let clean = if hid_hud {
+                                let clean = reader.clean_image(rect, &pool, token).await?;
+                                reader.refresh(&pool).await?;
+                                clean
+                            } else {
+                                let rx_n = reader.notifier();
+                                while rx_n.try_recv().is_ok() {}
+                                reader.image(rect, &pool, token).await?
+                            };
+                            let masks = if hid_hud {
+                                controls.restore_hud();
+                                hid_hud = false;
+                                need_present = true;
+                                vec![]
+                            } else {
+                                controls.exclusions()
+                            };
+                            let (updated, _, _) =
+                                acquisition::append(&document, clean, rect, masks, &pool)
+                                    .await
+                                    .map_err(|error| error.message)?;
+                            progress = updated;
+                        }
+                        pool.submit(move |_| {
+                            let mut document = document.lock().unwrap();
+                            document
+                                .crop_to_view(is_start)
+                                .map_err(|e| TaskError::Failed(e.to_string()))?;
+                            Ok((
+                                document.progress(false),
+                                Arc::new(
+                                    document
+                                        .preview()
+                                        .map_err(|e| TaskError::Failed(e.to_string()))?,
+                                ),
+                            ))
+                        })
+                        .map_err(|e| e.to_string())?
+                        .result()
+                        .await
+                        .map_err(|e| e.to_string())
+                        .map(Some)
+                    }
+                    .await;
+                    if hid_hud {
+                        controls.restore_hud();
+                        need_present = true;
+                    }
+                    if token.is_cancelled() {
+                        return Ok(None);
+                    }
+                    if need_present {
+                        let _ = cancellable_ui(controls.present_changes(), token).await;
+                    }
+                    match cropped {
+                        Ok(Some((updated, preview))) => {
+                            progress = updated;
+                            controls.preview(preview, progress);
+                            controls.state(progress, axis, capturing, automatic, auto_crop);
+                            controls.message("");
+                        }
+                        Ok(None) => {
+                            controls.state(progress, axis, capturing, automatic, auto_crop);
+                        }
+                        Err(error) => controls.message(&error.to_string()),
+                    }
+                }
+                Command::Auto => {
+                    automatic = !automatic;
+                    last_sampled = None;
+                    last_inject = None;
+                    pulse_step_px = 0;
+                    last_pointer = None;
+                    if automatic {
+                        auto_driver = AutoScrollDriver::new(rect, axis);
+                        // Permission UI appears only after this explicit action.
+                        controls.sampling(true);
+                        let authorized = Session::automatic(connection, token).await;
+                        controls.sampling(false);
+                        if token.is_cancelled() {
+                            if let Ok(session) = authorized {
+                                session.close().await;
+                            }
+                            return Ok(None);
+                        }
+                        let candidate = async {
+                            let mut session = authorized?;
+                            session.fallback_single_monitor(&fallback_outputs);
+                            controls.state(progress, axis, true, true, auto_crop);
+                            if let Err(error) =
+                                cancellable_ui(controls.prepare_start(), token).await
+                            {
+                                session.close().await;
+                                return Err(error);
+                            }
+                            RegionSource::open(session, rect, &pool).await
+                        }
+                        .await;
+                        match candidate {
+                            Ok(candidate) => {
+                                if token.is_cancelled() {
+                                    candidate.close(&pool).await;
+                                    return Ok(None);
+                                }
+                                close(&mut source, &pool).await;
+                                if progress.frames == 0 {
+                                    document_rect = rect;
+                                }
+                                source = Some(candidate);
+                                capturing = true;
+                                controls.message("");
                             }
                             Err(error) => {
-                                controls.sampling(false);
+                                automatic = false;
                                 controls.message(&error);
                             }
                         }
-                    }
-                    Command::AutoCrop(enabled) => {
-                        auto_crop = enabled;
-                        document.lock().unwrap().set_auto_crop(enabled);
-                        if let Some(config) = live.as_ref()
-                            && config
-                                .values()
-                                .get("scroll-auto-crop")
-                                .and_then(|v| v.as_bool())
-                                != Some(enabled)
+                    } else {
+                        controls.auto_waiting(false);
+                        // Harvest any already-rendered frame from the remote-input
+                        // stream before closing it so manual stop never loses an
+                        // intermediate scroll frame across the stream handoff.
+                        if let Some(reader) = source.as_ref()
+                            && controls.sampling_allowed()
+                            && let Ok(pixels) = reader.image(rect, &pool, token).await
+                            && let Ok((updated, preview, _)) = acquisition::append(
+                                &document,
+                                pixels,
+                                rect,
+                                controls.exclusions(),
+                                &pool,
+                            )
+                            .await
                         {
-                            let _ =
-                                config.set("scroll-auto-crop", serde_json::Value::Bool(enabled));
-                        }
-                    }
-                    Command::ToolbarMoved => {
-                        // A moving HUD invalidates the reader's cached frame, not
-                        // the user's image or authorization/automatic-scroll state.
-                        last_sampled = None;
-                        let refreshed = async {
-                            controls.present_changes().await?;
-                            if let Some(reader) = source.as_mut() {
-                                reader.refresh(&pool).await?;
+                            progress = updated;
+                            if let Some(preview) = preview {
+                                controls.preview(preview, progress);
                             }
-                            Ok::<_, String>(())
+                        }
+                        close(&mut source, &pool).await;
+                    }
+                    let now = Instant::now();
+                    next_auto = now;
+                    next_min = now;
+                    next_fallback = now;
+                }
+                Command::Sample => {
+                    let now = Instant::now();
+                    next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
+                    next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
+                    next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
+                    if !capturing || !controls.sampling_allowed() {
+                        continue;
+                    }
+                    let epoch = controls.input_epoch();
+                    if source.is_none() {
+                        let candidate = async {
+                            cancellable_ui(controls.present_changes(), token).await?;
+                            open(connection, &pool, rect, &fallback_outputs, token, false).await
                         }
                         .await;
-                        controls.clear_closing_popup_exclusion();
-                        if let Err(error) = refreshed {
-                            capturing = false;
-                            automatic = false;
-                            last_inject = None;
-                            pulse_step_px = 0;
-                            last_pointer = None;
-                            close(&mut source, &pool).await;
-                            controls.auto_waiting(false);
-                            controls.message(&error);
+                        match candidate {
+                            Ok(candidate) => {
+                                if token.is_cancelled() {
+                                    candidate.close(&pool).await;
+                                    return Ok(None);
+                                }
+                                if progress.frames == 0 {
+                                    document_rect = rect;
+                                }
+                                last_sampled = None;
+                                source = Some(candidate);
+                            }
+                            Err(error) => {
+                                if token.is_cancelled() {
+                                    return Ok(None);
+                                }
+                                capturing = false;
+                                controls.message(&error);
+                                controls.state(progress, axis, capturing, automatic, auto_crop);
+                                continue;
+                            }
                         }
-                        let now = Instant::now();
-                        next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
-                        next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
-                        next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
                     }
-                    Command::Axis(value) => {
-                        if value == axis {
+                    if !controls.sampling_allowed() || controls.input_epoch() != epoch {
+                        continue;
+                    }
+                    let mut auto_allowed = false;
+                    if automatic {
+                        match source.as_ref().unwrap().pointer_state(&pool).await {
+                            Ok(PointerState::At(p)) => last_pointer = Some(p),
+                            Ok(PointerState::LeftMonitor) => last_pointer = None,
+                            Ok(PointerState::Unchanged) => {}
+                            Err(error) => {
+                                capturing = false;
+                                automatic = false;
+                                last_inject = None;
+                                pulse_step_px = 0;
+                                last_pointer = None;
+                                last_sampled = None;
+                                close(&mut source, &pool).await;
+                                controls.auto_waiting(false);
+                                controls.message(&error);
+                                controls.state(progress, axis, capturing, automatic, auto_crop);
+                                continue;
+                            }
+                        }
+                        auto_allowed = last_pointer.is_some_and(|p| controls.accepts_scroll(p));
+                        controls.auto_waiting(!auto_allowed);
+                        if !auto_allowed && last_inject.is_none() {
                             continue;
                         }
-                        close(&mut source, &pool).await;
-                        automatic = false;
-                        last_inject = None;
-                        pulse_step_px = 0;
-                        last_pointer = None;
+                    } else {
                         controls.auto_waiting(false);
-                        axis = value;
-                        auto_driver = AutoScrollDriver::new(rect, axis);
-                        last_sampled = None;
-                        capturing = true;
-                        let mut next_doc = Document::new(axis, max_frames);
-                        next_doc.set_auto_crop(auto_crop);
-                        progress = next_doc.progress(false);
-                        document = Arc::new(Mutex::new(next_doc));
-                        document_rect = rect;
-                        controls.message("");
-                        let now = Instant::now();
-                        next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
-                        next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
-                        next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
                     }
-                    Command::Region(region) => {
-                        close(&mut source, &pool).await;
-                        automatic = false;
-                        last_inject = None;
-                        pulse_step_px = 0;
-                        last_pointer = None;
-                        controls.auto_waiting(false);
-                        rect = region;
-                        auto_driver = AutoScrollDriver::new(rect, axis);
-                        last_sampled = None;
-                        capturing = true;
-                        let now = Instant::now();
-                        next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
-                        next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
-                        next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
+                    if !controls.sampling_allowed() || controls.input_epoch() != epoch {
+                        continue;
                     }
-                    Command::Reanchor => {
-                        if automatic {
-                            automatic = false;
-                            last_inject = None;
-                            pulse_step_px = 0;
-                            last_pointer = None;
-                            controls.auto_waiting(false);
-                            close(&mut source, &pool).await;
+                    // Permission/readiness failures belong to the source, not
+                    // the document. This stage never drops committed frames.
+                    let should_read_frame = !automatic || last_inject.is_some();
+                    if should_read_frame {
+                        let rx_n = source.as_ref().unwrap().notifier();
+                        while rx_n.try_recv().is_ok() {}
+                        let pixels = source.as_ref().unwrap().image(rect, &pool, token).await;
+                        if !controls.sampling_allowed() || controls.input_epoch() != epoch {
+                            continue;
                         }
-                        capturing = true;
-                        auto_driver = AutoScrollDriver::new(rect, axis);
-                        last_sampled = None;
-                        let reanchored = async {
-                            if source.is_none() {
-                                controls.present_changes().await?;
-                                source = Some(
-                                    open(connection, &pool, rect, &fallback_outputs, token, false)
-                                        .await?,
-                                );
-                                document_rect = rect;
+                        let pixels = match pixels {
+                            Ok(pixels) => pixels,
+                            Err(error) => {
+                                capturing = false;
+                                automatic = false;
+                                last_inject = None;
+                                pulse_step_px = 0;
+                                last_pointer = None;
+                                last_sampled = None;
+                                close(&mut source, &pool).await;
+                                controls.auto_waiting(false);
+                                controls.message(&error);
+                                controls.state(progress, axis, capturing, automatic, auto_crop);
+                                continue;
                             }
-                            let pixels = source.as_ref().unwrap().image(rect, &pool, token).await?;
-                            let exclusions = controls.exclusions();
-                            let (updated, preview) = acquisition::reanchor(
+                        };
+                        let exclusions = controls.exclusions();
+                        let unchanged_buffer =
+                            last_sampled
+                                .as_ref()
+                                .is_some_and(|(prev_pixels, prev_exclusions)| {
+                                    Arc::ptr_eq(&pixels, prev_pixels)
+                                        && *prev_exclusions == exclusions
+                                });
+                        let pixel_span = if axis == Axis::Vertical {
+                            pixels.height()
+                        } else {
+                            pixels.width()
+                        }
+                        .max(1) as f64;
+                        if !unchanged_buffer {
+                            let sampled = acquisition::append(
                                 &document,
                                 pixels.clone(),
                                 rect,
                                 exclusions.clone(),
                                 &pool,
                             )
-                            .await
-                            .map_err(|e| e.message)?;
-                            last_sampled = Some((pixels, exclusions));
-                            Ok::<_, String>((updated, preview))
-                        }
-                        .await;
-                        match reanchored {
-                            Ok((updated, preview)) => {
-                                progress = updated;
-                                if let Some(preview) = preview {
-                                    controls.preview(preview, progress);
-                                }
-                                controls.message("");
-                            }
-                            Err(error) => controls.message(&error),
-                        }
-                        let now = Instant::now();
-                        next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
-                        next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
-                        next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
-                    }
-                    Command::Reset => {
-                        if automatic
-                            || source
-                                .as_ref()
-                                .is_some_and(|reader| reader.session.can_scroll())
-                        {
-                            close(&mut source, &pool).await;
-                        }
-                        automatic = false;
-                        last_inject = None;
-                        pulse_step_px = 0;
-                        last_pointer = None;
-                        controls.auto_waiting(false);
-                        auto_driver = AutoScrollDriver::new(rect, axis);
-                        last_sampled = None;
-                        capturing = true;
-                        controls.message("");
-                        let mut next_doc = Document::new(axis, max_frames);
-                        next_doc.set_auto_crop(auto_crop);
-                        let mut hid_hud = false;
-                        let restarted = async {
-                            hid_hud = controls.conceal_overlapping_hud(rect).await?;
-                            let pixels = if let Some(reader) = source.as_mut()
-                                && reader.covers(rect)
-                            {
-                                if hid_hud {
-                                    let clean = reader.clean_image(rect, &pool, token).await?;
-                                    reader.refresh(&pool).await?;
-                                    clean
-                                } else {
-                                    let rx_n = reader.notifier();
-                                    while rx_n.try_recv().is_ok() {}
-                                    reader.image(rect, &pool, token).await?
-                                }
-                            } else {
-                                close(&mut source, &pool).await;
-                                let reader =
-                                    open(connection, &pool, rect, &fallback_outputs, token, false)
-                                        .await?;
-                                let initial = reader.initial_image(rect, &pool, token).await?;
-                                source = Some(reader);
-                                initial
-                            };
-                            let masks = if hid_hud {
-                                vec![]
-                            } else {
-                                controls.exclusions()
-                            };
-                            let next_arc = Arc::new(Mutex::new(next_doc));
-                            let (updated, preview, _) =
-                                acquisition::append(&next_arc, pixels, rect, masks, &pool)
-                                    .await
-                                    .map_err(|e| e.message)?;
-                            Ok::<_, String>((next_arc, updated, preview))
-                        }
-                        .await;
-                        if hid_hud {
-                            controls.restore_hud();
-                        }
-                        match restarted {
-                            Ok((next_arc, updated, preview)) => {
-                                document = next_arc;
-                                document_rect = rect;
-                                progress = updated;
-                                if let Some(preview) = preview {
-                                    controls.preview(preview, progress);
-                                }
-                                controls.message("");
-                            }
-                            Err(error) => {
-                                let mut empty_doc = Document::new(axis, max_frames);
-                                empty_doc.set_auto_crop(auto_crop);
-                                progress = empty_doc.progress(false);
-                                document = Arc::new(Mutex::new(empty_doc));
-                                document_rect = rect;
-                                capturing = false;
-                                close(&mut source, &pool).await;
-                                controls.message(&error);
-                            }
-                        }
-                        if hid_hud {
-                            let _ = controls.present_changes().await;
-                        }
-                        let now = Instant::now();
-                        next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
-                        next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
-                        next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
-                    }
-                    Command::TrimStart | Command::TrimEnd => {
-                        let is_start = matches!(command, Command::TrimStart);
-                        last_sampled = None;
-                        let document = document.clone();
-                        let mut hid_hud = false;
-                        let cropped = async {
-                            // The page may have moved after the last tick (or
-                            // while input interrupted an injected scroll).
-                            // Crop the visible viewport, never a stale preview.
-                            if let Some(reader) = source.as_ref() {
-                                let epoch = controls.input_epoch();
-                                if !controls.sampling_allowed() {
-                                    return Err(t("Operation cancelled"));
-                                }
-                                let rx_n = reader.notifier();
-                                while rx_n.try_recv().is_ok() {}
-                                let pixels = reader.image(rect, &pool, token).await?;
-                                if !controls.sampling_allowed() || controls.input_epoch() != epoch {
-                                    return Err(t("Operation cancelled"));
-                                }
-                                let (updated, preview, _) = acquisition::append(
-                                    &document,
-                                    pixels,
-                                    rect,
-                                    controls.exclusions(),
-                                    &pool,
-                                )
-                                .await
-                                .map_err(|error| error.message)?;
-                                progress = updated;
-                                last_inject = None;
-                                pulse_step_px = 0;
-                                if let Some(preview) = preview {
-                                    controls.preview(preview, progress);
-                                }
-                            }
-                            let (can_crop, need_clean) = {
-                                let doc = document.lock().unwrap();
-                                (
-                                    doc.can_crop_to_view(is_start),
-                                    doc.crop_needs_clean_anchor(is_start),
-                                )
-                            };
-                            if !can_crop {
-                                return Ok(None);
-                            }
-                            if need_clean
-                                && let Some(reader) = source.as_mut()
-                                && reader.covers(rect)
-                            {
-                                hid_hud = controls.conceal_overlapping_hud(rect).await?;
-                                let clean = if hid_hud {
-                                    let clean = reader.clean_image(rect, &pool, token).await?;
-                                    reader.refresh(&pool).await?;
-                                    clean
-                                } else {
-                                    let rx_n = reader.notifier();
-                                    while rx_n.try_recv().is_ok() {}
-                                    reader.image(rect, &pool, token).await?
-                                };
-                                controls.restore_hud();
-                                let masks = if hid_hud {
-                                    vec![]
-                                } else {
-                                    controls.exclusions()
-                                };
-                                let (updated, _, _) =
-                                    acquisition::append(&document, clean, rect, masks, &pool)
-                                        .await
-                                        .map_err(|error| error.message)?;
-                                progress = updated;
-                            }
-                            pool.submit(move |_| {
-                                let mut document = document.lock().unwrap();
-                                document
-                                    .crop_to_view(is_start)
-                                    .map_err(|e| TaskError::Failed(e.to_string()))?;
-                                Ok((
-                                    document.progress(false),
-                                    Arc::new(
-                                        document
-                                            .preview()
-                                            .map_err(|e| TaskError::Failed(e.to_string()))?,
-                                    ),
-                                ))
-                            })
-                            .map_err(|e| e.to_string())?
-                            .result()
-                            .await
-                            .map_err(|e| e.to_string())
-                            .map(Some)
-                        }
-                        .await;
-                        if hid_hud {
-                            controls.restore_hud();
-                            let _ = controls.present_changes().await;
-                        }
-                        match cropped {
-                            Ok(Some((updated, preview))) => {
-                                progress = updated;
-                                controls.preview(preview, progress);
-                                controls.state(progress, axis, capturing, automatic, auto_crop);
-                                controls.message("");
-                            }
-                            Ok(None) => {
-                                controls.state(progress, axis, capturing, automatic, auto_crop);
-                            }
-                            Err(error) => controls.message(&error.to_string()),
-                        }
-                    }
-                    Command::Auto => {
-                        automatic = !automatic;
-                        last_sampled = None;
-                        last_inject = None;
-                        pulse_step_px = 0;
-                        last_pointer = None;
-                        if automatic {
-                            auto_driver = AutoScrollDriver::new(rect, axis);
-                            // Permission UI appears only after this explicit action.
-                            controls.sampling(true);
-                            let authorized = Session::automatic(connection, token).await;
-                            controls.sampling(false);
-                            let candidate = async {
-                                let mut session = authorized?;
-                                session.fallback_single_monitor(&fallback_outputs);
-                                controls.state(progress, axis, true, true, auto_crop);
-                                controls.prepare_start().await?;
-                                RegionSource::open(session, rect, &pool).await
-                            }
                             .await;
-                            match candidate {
-                                Ok(candidate) => {
-                                    close(&mut source, &pool).await;
-                                    document_rect = rect;
-                                    source = Some(candidate);
-                                    capturing = true;
+                            match sampled {
+                                Ok((updated, preview, step_px)) => {
+                                    last_sampled = Some((pixels, exclusions));
+                                    if automatic && last_inject.is_some() {
+                                        pulse_step_px = pulse_step_px.saturating_add(step_px);
+                                        auto_driver.consecutive_errors = 0;
+                                    }
+                                    progress = updated;
+                                    if let Some(preview) = preview {
+                                        controls.preview(preview, progress);
+                                    }
                                     controls.message("");
                                 }
                                 Err(error) => {
-                                    automatic = false;
-                                    controls.message(&error);
-                                }
-                            }
-                        } else {
-                            controls.auto_waiting(false);
-                            // Harvest any already-rendered frame from the remote-input
-                            // stream before closing it so manual stop never loses an
-                            // intermediate scroll frame across the stream handoff.
-                            if let Some(reader) = source.as_ref()
-                                && controls.sampling_allowed()
-                                && let Ok(pixels) = reader.image(rect, &pool, token).await
-                                && let Ok((updated, preview, _)) = acquisition::append(
-                                    &document,
-                                    pixels,
-                                    rect,
-                                    controls.exclusions(),
-                                    &pool,
-                                )
-                                .await
-                            {
-                                progress = updated;
-                                if let Some(preview) = preview {
-                                    controls.preview(preview, progress);
-                                }
-                            }
-                            close(&mut source, &pool).await;
-                        }
-                        let now = Instant::now();
-                        next_auto = now;
-                        next_min = now;
-                        next_fallback = now;
-                    }
-                    Command::Sample => {
-                        let now = Instant::now();
-                        next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
-                        next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
-                        next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
-                        if !capturing || !controls.sampling_allowed() {
-                            continue;
-                        }
-                        let epoch = controls.input_epoch();
-                        if source.is_none() {
-                            let candidate = async {
-                                controls.present_changes().await?;
-                                open(connection, &pool, rect, &fallback_outputs, token, false).await
-                            }
-                            .await;
-                            match candidate {
-                                Ok(candidate) => {
-                                    document_rect = rect;
                                     last_sampled = None;
-                                    source = Some(candidate);
-                                }
-                                Err(error) => {
-                                    capturing = false;
-                                    controls.message(&error);
-                                    controls.state(progress, axis, capturing, automatic, auto_crop);
-                                    continue;
-                                }
-                            }
-                        }
-                        if !controls.sampling_allowed() || controls.input_epoch() != epoch {
-                            continue;
-                        }
-                        let mut auto_allowed = false;
-                        if automatic {
-                            match source.as_ref().unwrap().pointer_state(&pool).await {
-                                Ok(PointerState::At(p)) => last_pointer = Some(p),
-                                Ok(PointerState::LeftMonitor) => last_pointer = None,
-                                Ok(PointerState::Unchanged) => {}
-                                Err(error) => {
-                                    capturing = false;
-                                    automatic = false;
-                                    last_inject = None;
-                                    pulse_step_px = 0;
-                                    last_pointer = None;
-                                    last_sampled = None;
-                                    close(&mut source, &pool).await;
-                                    controls.auto_waiting(false);
-                                    controls.message(&error);
-                                    controls.state(progress, axis, capturing, automatic, auto_crop);
-                                    continue;
-                                }
-                            }
-                            auto_allowed = last_pointer.is_some_and(|p| controls.accepts_scroll(p));
-                            controls.auto_waiting(!auto_allowed);
-                            if !auto_allowed && last_inject.is_none() {
-                                continue;
-                            }
-                        } else {
-                            controls.auto_waiting(false);
-                        }
-                        if !controls.sampling_allowed() || controls.input_epoch() != epoch {
-                            continue;
-                        }
-                        // Permission/readiness failures belong to the source, not
-                        // the document. This stage never drops committed frames.
-                        let should_read_frame = !automatic || last_inject.is_some();
-                        if should_read_frame {
-                            let rx_n = source.as_ref().unwrap().notifier();
-                            while rx_n.try_recv().is_ok() {}
-                            let pixels = source.as_ref().unwrap().image(rect, &pool, token).await;
-                            if !controls.sampling_allowed() || controls.input_epoch() != epoch {
-                                continue;
-                            }
-                            let pixels = match pixels {
-                                Ok(pixels) => pixels,
-                                Err(error) => {
-                                    capturing = false;
-                                    automatic = false;
-                                    last_inject = None;
-                                    pulse_step_px = 0;
-                                    last_pointer = None;
-                                    last_sampled = None;
-                                    close(&mut source, &pool).await;
-                                    controls.auto_waiting(false);
-                                    controls.message(&error);
-                                    controls.state(progress, axis, capturing, automatic, auto_crop);
-                                    continue;
-                                }
-                            };
-                            let exclusions = controls.exclusions();
-                            let unchanged_buffer = last_sampled.as_ref().is_some_and(
-                                |(prev_pixels, prev_exclusions)| {
-                                    Arc::ptr_eq(&pixels, prev_pixels)
-                                        && *prev_exclusions == exclusions
-                                },
-                            );
-                            let pixel_span = if axis == Axis::Vertical {
-                                pixels.height()
-                            } else {
-                                pixels.width()
-                            }
-                            .max(1) as f64;
-                            if !unchanged_buffer {
-                                let sampled = acquisition::append(
-                                    &document,
-                                    pixels.clone(),
-                                    rect,
-                                    exclusions.clone(),
-                                    &pool,
-                                )
-                                .await;
-                                match sampled {
-                                    Ok((updated, preview, step_px)) => {
-                                        last_sampled = Some((pixels, exclusions));
-                                        if automatic && last_inject.is_some() {
-                                            pulse_step_px = pulse_step_px.saturating_add(step_px);
-                                            auto_driver.consecutive_errors = 0;
-                                        }
-                                        progress = updated;
-                                        if let Some(preview) = preview {
-                                            controls.preview(preview, progress);
-                                        }
-                                        controls.message("");
-                                    }
-                                    Err(error) => {
-                                        last_sampled = None;
-                                        if error.capacity {
-                                            automatic = false;
-                                            capturing = false;
-                                            last_inject = None;
-                                            pulse_step_px = 0;
-                                            last_pointer = None;
-                                            close(&mut source, &pool).await;
-                                            controls.auto_waiting(false);
-                                            controls.message(&error.message);
-                                        } else if automatic {
-                                            match auto_driver.observe_mismatch() {
-                                                AutoMismatch::Retry => {
-                                                    // Sample passively without injecting further scroll
-                                                    // while an animation/compositor transition settles.
-                                                    next_auto =
-                                                        Instant::now() + Duration::from_millis(90);
-                                                    controls.state(
-                                                        progress, axis, capturing, automatic,
-                                                        auto_crop,
-                                                    );
-                                                    continue;
-                                                }
-                                                AutoMismatch::ReachedEnd => {
-                                                    automatic = false;
-                                                    last_inject = None;
-                                                    pulse_step_px = 0;
-                                                    last_pointer = None;
-                                                    close(&mut source, &pool).await;
-                                                    controls.auto_waiting(false);
-                                                    controls.message("");
-                                                }
-                                                AutoMismatch::Failed => {
-                                                    automatic = false;
-                                                    last_inject = None;
-                                                    pulse_step_px = 0;
-                                                    last_pointer = None;
-                                                    close(&mut source, &pool).await;
-                                                    controls.auto_waiting(false);
-                                                    controls.message(&error.message);
-                                                }
+                                    if error.capacity {
+                                        automatic = false;
+                                        capturing = false;
+                                        last_inject = None;
+                                        pulse_step_px = 0;
+                                        last_pointer = None;
+                                        close(&mut source, &pool).await;
+                                        controls.auto_waiting(false);
+                                        controls.message(&error.message);
+                                    } else if automatic {
+                                        match auto_driver.observe_mismatch() {
+                                            AutoMismatch::Retry => {
+                                                // Sample passively without injecting further scroll
+                                                // while an animation/compositor transition settles.
+                                                next_auto =
+                                                    Instant::now() + Duration::from_millis(90);
+                                                controls.state(
+                                                    progress, axis, capturing, automatic, auto_crop,
+                                                );
+                                                continue;
                                             }
-                                        } else {
-                                            controls.message(&error.message);
+                                            AutoMismatch::ReachedEnd => {
+                                                automatic = false;
+                                                last_inject = None;
+                                                pulse_step_px = 0;
+                                                last_pointer = None;
+                                                close(&mut source, &pool).await;
+                                                controls.auto_waiting(false);
+                                                controls.message("");
+                                            }
+                                            AutoMismatch::Failed => {
+                                                automatic = false;
+                                                last_inject = None;
+                                                pulse_step_px = 0;
+                                                last_pointer = None;
+                                                close(&mut source, &pool).await;
+                                                controls.auto_waiting(false);
+                                                controls.message(&error.message);
+                                            }
                                         }
+                                    } else {
+                                        controls.message(&error.message);
                                     }
-                                }
-                            }
-                            if automatic
-                                && let Some(t_inject) = last_inject
-                                && t_inject.elapsed()
-                                    >= AutoScrollDriver::pulse_interval(rect, axis, interval)
-                            {
-                                let logical_step = pulse_step_px as f64
-                                    * AutoScrollDriver::axis_span(rect, axis)
-                                    / pixel_span;
-                                last_inject = None;
-                                pulse_step_px = 0;
-                                if (auto_allowed || logical_step >= 1.0)
-                                    && auto_driver.observe_step(logical_step, rect, axis)
-                                        == AutoStep::ReachedEnd
-                                {
-                                    automatic = false;
-                                    last_pointer = None;
-                                    close(&mut source, &pool).await;
-                                    controls.auto_waiting(false);
-                                    controls.message("");
                                 }
                             }
                         }
                         if automatic
-                            && auto_allowed
-                            && last_inject.is_none()
-                            && auto_driver.consecutive_errors == 0
-                            && let Some(reader) = source.as_ref()
+                            && let Some(t_inject) = last_inject
+                            && t_inject.elapsed()
+                                >= AutoScrollDriver::pulse_interval(rect, axis, interval)
                         {
-                            if let Err(error) = auto_driver.inject(&reader.session, axis).await {
-                                capturing = false;
+                            let logical_step = pulse_step_px as f64
+                                * AutoScrollDriver::axis_span(rect, axis)
+                                / pixel_span;
+                            last_inject = None;
+                            pulse_step_px = 0;
+                            if (auto_allowed || logical_step >= 1.0)
+                                && auto_driver.observe_step(logical_step, rect, axis)
+                                    == AutoStep::ReachedEnd
+                            {
                                 automatic = false;
                                 last_pointer = None;
-                                last_sampled = None;
                                 close(&mut source, &pool).await;
                                 controls.auto_waiting(false);
-                                controls.message(&error);
-                            } else {
-                                last_inject = Some(Instant::now());
-                                pulse_step_px = 0;
+                                controls.message("");
                             }
                         }
-                        let now = Instant::now();
-                        next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
-                        next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
-                        next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
                     }
+                    if automatic
+                        && auto_allowed
+                        && last_inject.is_none()
+                        && auto_driver.consecutive_errors == 0
+                        && let Some(reader) = source.as_ref()
+                    {
+                        if let Err(error) = auto_driver.inject(&reader.session, axis).await {
+                            capturing = false;
+                            automatic = false;
+                            last_pointer = None;
+                            last_sampled = None;
+                            close(&mut source, &pool).await;
+                            controls.auto_waiting(false);
+                            controls.message(&error);
+                        } else {
+                            last_inject = Some(Instant::now());
+                            pulse_step_px = 0;
+                        }
+                    }
+                    let now = Instant::now();
+                    next_auto = now + Duration::from_millis(AUTO_SAMPLE_MS);
+                    next_min = now + Duration::from_millis(MANUAL_MIN_SAMPLE_MS);
+                    next_fallback = now + Duration::from_millis(MANUAL_FALLBACK_POLL_MS);
                 }
-                controls.state(progress, axis, capturing, automatic, auto_crop);
             }
-        },
-        token.clone(),
-    )
+            controls.state(progress, axis, capturing, automatic, auto_crop);
+        }
+    }
     .await;
     drop(controls);
     close(&mut source, &pool).await;
-    result.unwrap_or(Ok(None))
+    result
 }
 pub async fn has_mutter(connection: &gio::DBusConnection) -> bool {
     if !crate::platform::display::is_gnome() {

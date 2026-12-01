@@ -235,6 +235,32 @@ fn generate_bash(schema: &[SchemaEntry]) -> String {
             let _ = writeln!(out, "                return 0");
             let _ = writeln!(out, "            fi");
         }
+        for opt in cmd
+            .options
+            .iter()
+            .filter(|o| o.kind != OptionKind::Output && !o.completion_choices.is_empty())
+        {
+            if let Some(short) = opt.short {
+                let _ = writeln!(
+                    out,
+                    "            if [[ \"$prev\" == \"{short}\" || \"$prev\" == \"{}\" ]]; then",
+                    opt.long
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "            if [[ \"$prev\" == \"{}\" ]]; then",
+                    opt.long
+                );
+            }
+            let _ = writeln!(
+                out,
+                "                COMPREPLY=($(compgen -W \"{}\" -- \"$cur\"))",
+                opt.completion_choices.join(" ")
+            );
+            let _ = writeln!(out, "                return 0");
+            let _ = writeln!(out, "            fi");
+        }
         if cmd.name == "paste" {
             let _ = writeln!(
                 out,
@@ -398,10 +424,33 @@ fn generate_zsh(schema: &[SchemaEntry]) -> String {
     let _ = writeln!(out, "                    ;;");
 
     let _ = writeln!(out, "                help)");
+    let _ = writeln!(out, "                    local -a help_config_subs");
+    let _ = writeln!(out, "                    help_config_subs=(");
+    for sub in config_cmd.subcommands {
+        let _ = writeln!(
+            out,
+            "                        '{}:{}'",
+            sub.name,
+            escape_posix_single_quoted(&(sub.summary)())
+        );
+    }
+    let _ = writeln!(out, "                    )");
+    let _ = writeln!(out, "                    _arguments -C \\");
+    let _ = writeln!(out, "                        {help_flag} \\");
     let _ = writeln!(
         out,
-        "                    _arguments {help_flag} '1:command:_describe -t commands \"clivuu command\" cmds'"
+        "                        '1:command:_describe -t commands \"clivuu command\" cmds' \\"
     );
+    let _ = writeln!(out, "                        '2:subcommand:->help_sub'");
+    let _ = writeln!(
+        out,
+        "                    if [[ \"$state\" == \"help_sub\" && \"$line[1]\" == \"config\" ]]; then"
+    );
+    let _ = writeln!(
+        out,
+        "                        _describe -t subcommands 'config subcommand' help_config_subs"
+    );
+    let _ = writeln!(out, "                    fi");
     let _ = writeln!(out, "                    ;;");
 
     let _ = writeln!(out, "                worker)");
@@ -442,7 +491,16 @@ fn generate_zsh(schema: &[SchemaEntry]) -> String {
                 OptionKind::Position => format!("'{}[{desc}]:X: :Y: '", opt.long),
                 OptionKind::Delay => format!("'{}[{desc}]:SECONDS: '", opt.long),
                 OptionKind::PlainText | OptionKind::HtmlText | OptionKind::TextValue => {
-                    format!("'{}[{desc}]:{}: '", opt.long, opt.placeholder)
+                    if !opt.completion_choices.is_empty() {
+                        format!(
+                            "'{}[{desc}]:{}:({})'",
+                            opt.long,
+                            opt.placeholder,
+                            opt.completion_choices.join(" ")
+                        )
+                    } else {
+                        format!("'{}[{desc}]:{}: '", opt.long, opt.placeholder)
+                    }
                 }
                 OptionKind::Files => format!("'{}[{desc}]:*path:_files'", opt.long),
                 OptionKind::Flag => format!("'{}[{desc}]'", opt.long),
@@ -518,7 +576,12 @@ fn generate_fish(schema: &[SchemaEntry]) -> String {
     }
 
     let help_desc = escape_fish_single_quoted(&t("Print help information for this command"));
-    let all_names_list = all_cmd_names.join(" ");
+    let help_targets_list = all_cmd_names
+        .iter()
+        .copied()
+        .filter(|name| *name != "help")
+        .collect::<Vec<_>>()
+        .join(" ");
 
     for cmd in COMMANDS {
         let cond = format!("__fish_seen_subcommand_from {}", cmd.name);
@@ -534,7 +597,9 @@ fn generate_fish(schema: &[SchemaEntry]) -> String {
             let long = format!(" -l {}", opt.long.trim_start_matches("--"));
             let desc = escape_fish_single_quoted(&(opt.summary)());
             let mut extra = String::new();
-            if !opt.completion_choices.is_empty() {
+            if !opt.completion_choices.is_empty() && opt.accepts_files {
+                let _ = write!(extra, " -r -F -a '{}'", opt.completion_choices.join(" "));
+            } else if !opt.completion_choices.is_empty() {
                 let _ = write!(extra, " -x -a '{}'", opt.completion_choices.join(" "));
             } else if opt.accepts_files {
                 extra.push_str(" -r -F");
@@ -563,7 +628,7 @@ fn generate_fish(schema: &[SchemaEntry]) -> String {
         if cmd.name == "help" {
             let _ = writeln!(
                 out,
-                "complete -c clivuu -n '__fish_seen_subcommand_from help; and not __fish_seen_subcommand_from {all_names_list}' -f -a '{all_names_list}'"
+                "complete -c clivuu -n '__fish_seen_subcommand_from help; and not __fish_seen_subcommand_from {help_targets_list}' -f -a '{help_targets_list}'"
             );
         }
     }
@@ -571,6 +636,10 @@ fn generate_fish(schema: &[SchemaEntry]) -> String {
     let config_cmd = spec::find_command("config").expect("config spec");
     let config_subs_list: Vec<&str> = config_cmd.subcommands.iter().map(|s| s.name).collect();
     let config_subs_joined = config_subs_list.join(" ");
+    let _ = writeln!(
+        out,
+        "complete -c clivuu -n '__fish_seen_subcommand_from help; and __fish_seen_subcommand_from config; and not __fish_seen_subcommand_from {config_subs_joined}' -f -a '{config_subs_joined}'"
+    );
     for sub in config_cmd.subcommands {
         let _ = writeln!(
             out,

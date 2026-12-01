@@ -532,16 +532,20 @@ impl Preferences {
         };
         {
             let weak = Rc::downgrade(self);
-            OcrDownloadManager::shared().connect_changed(move || {
+            let sub = OcrDownloadManager::shared().connect_changed(move || {
                 let Some(prefs) = weak.upgrade() else {
                     return;
                 };
                 let vals = prefs.config.values();
-                let active = vals["ocr-model"].as_str().unwrap_or("chinese");
+                let active = vals
+                    .get("ocr-model")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("chinese");
                 for f in refresh_all.iter() {
                     f(active);
                 }
             });
+            self.ocr_subscription.replace(Some(sub));
         }
 
         self.reset_section(&ocr, "ocr", &["ocr"], "Only settings in OCR will be reset");

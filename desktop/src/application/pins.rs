@@ -135,6 +135,7 @@ pub struct Pins {
     flashing: RefCell<Option<(Vec<u64>, i64)>>,
     flash_timer: RefCell<Option<glib::SourceId>>,
     feedback: RefCell<feedback::Feedback>,
+    ocr_subscription: RefCell<Option<crate::infrastructure::ocr::OcrSubscription>>,
 }
 impl Drop for Pins {
     fn drop(&mut self) {
@@ -206,39 +207,42 @@ impl Pins {
             flashing: RefCell::new(None),
             flash_timer: RefCell::new(None),
             feedback: RefCell::new(Default::default()),
+            ocr_subscription: RefCell::new(None),
         });
         let weak = Rc::downgrade(&this);
-        crate::infrastructure::ocr::OcrDownloadManager::shared().connect_changed(move || {
-            let Some(this) = weak.upgrade() else {
-                return;
-            };
-            let ready_ids: Vec<u64> = this
-                .data
-                .borrow()
-                .iter()
-                .filter_map(|(&id, d)| {
-                    if matches!(d.ocr.phase, editor::ocr_layer::OcrPhase::NeedsSetup) {
-                        let s = &d.ocr.settings;
-                        (!clivuu_core::ocr::availability(s).needs_paddle_download(s.engine))
-                            .then_some(id)
-                    } else {
-                        None
+        let ocr_sub =
+            crate::infrastructure::ocr::OcrDownloadManager::shared().connect_changed(move || {
+                let Some(this) = weak.upgrade() else {
+                    return;
+                };
+                let ready_ids: Vec<u64> = this
+                    .data
+                    .borrow()
+                    .iter()
+                    .filter_map(|(&id, d)| {
+                        if matches!(d.ocr.phase, editor::ocr_layer::OcrPhase::NeedsSetup) {
+                            let s = &d.ocr.settings;
+                            (!clivuu_core::ocr::availability(s).needs_paddle_download(s.engine))
+                                .then_some(id)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if !ready_ids.is_empty() {
+                    for id in ready_ids {
+                        this.start_pin_ocr_scan(id);
                     }
-                })
-                .collect();
-            if !ready_ids.is_empty() {
-                for id in ready_ids {
-                    this.start_pin_ocr_scan(id);
+                } else if this
+                    .data
+                    .borrow()
+                    .values()
+                    .any(|d| matches!(d.ocr.phase, editor::ocr_layer::OcrPhase::NeedsSetup))
+                {
+                    this.sync();
                 }
-            } else if this
-                .data
-                .borrow()
-                .values()
-                .any(|d| matches!(d.ocr.phase, editor::ocr_layer::OcrPhase::NeedsSetup))
-            {
-                this.sync();
-            }
-        });
+            });
+        this.ocr_subscription.replace(Some(ocr_sub));
         this
     }
     pub fn set_live_config(&self, config: Rc<crate::infrastructure::configuration::Configuration>) {
@@ -406,6 +410,9 @@ impl Pins {
         self.close_menu();
         self.toolbar(None);
         self.drag.borrow_mut().take();
+        if let Some((clock, id)) = self.pending_input.borrow_mut().take() {
+            clock.disconnect(id);
+        }
         // Detach ownership before destroying native surfaces can emit input.
         for d in self.data.borrow_mut().values_mut() {
             d.views.clear();
@@ -419,7 +426,7 @@ impl Pins {
         self.board
             .borrow_mut()
             .keep_reachable(&gdk_outputs(&self.display));
-        if !self.board.borrow().pins.is_empty()
+        if self.board.borrow().pins.iter().any(|p| !p.closed)
             && let Err(e) = self.ensure_hosts()
         {
             eprintln!("{e}");
@@ -1932,6 +1939,7 @@ impl Pins {
         };
         self.display.clipboard().set_text(&text);
         self.show_feedback(id, t("Copied"));
+        self.update_feedback();
         true
     }
 

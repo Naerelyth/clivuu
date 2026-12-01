@@ -43,6 +43,7 @@ pub struct Preferences {
     last_values: RefCell<Option<Values>>,
     last_locale: RefCell<String>,
     subscription: RefCell<Option<Subscription>>,
+    ocr_subscription: RefCell<Option<crate::infrastructure::ocr::OcrSubscription>>,
 }
 impl Preferences {
     pub fn new(
@@ -99,6 +100,7 @@ impl Preferences {
             last_values: RefCell::new(None),
             last_locale: RefCell::new(String::new()),
             subscription: RefCell::new(None),
+            ocr_subscription: RefCell::new(None),
         });
         this.text(&this.window, "title", "Clivuu Preferences");
         this.layout();

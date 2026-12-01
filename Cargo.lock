@@ -296,7 +296,6 @@ dependencies = [
  "serde",
  "serde_json",
  "wl-clipboard-rs",
- "zbus",
 ]
 
 [[package]]
