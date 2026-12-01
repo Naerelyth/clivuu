@@ -3,6 +3,7 @@
 //! a temporary keyboard input mode for shortcuts and text entry.
 use clivuu_core::i18n::{t, tf};
 use std::ffi::{c_char, c_int, c_long, c_ulong, c_void};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 #[link(name = "dl")]
 unsafe extern "C" {
@@ -89,6 +90,50 @@ impl Drop for Library {
             }
         }
     }
+}
+
+#[repr(C)]
+struct XErrorEvent {
+    kind: c_int,
+    display: *mut c_void,
+    resourceid: c_ulong,
+    serial: c_ulong,
+    error_code: u8,
+    request_code: u8,
+    minor_code: u8,
+}
+
+type XErrorHandler = unsafe extern "C" fn(*mut c_void, *const XErrorEvent) -> c_int;
+
+static TRAP_DISPLAY: AtomicUsize = AtomicUsize::new(0);
+static TRAP_WINDOW: AtomicUsize = AtomicUsize::new(0);
+static TRAP_ERROR: AtomicU8 = AtomicU8::new(0);
+static PREV_ERROR_HANDLER: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn private_x_error_handler(
+    display: *mut c_void,
+    event: *const XErrorEvent,
+) -> c_int {
+    if display as usize == TRAP_DISPLAY.load(Ordering::Acquire) {
+        if let Some(ev) = unsafe { event.as_ref() } {
+            let expected = TRAP_WINDOW.load(Ordering::Acquire);
+            if expected == 0 || ev.resourceid == 0 || ev.resourceid as usize == expected {
+                let _ = TRAP_ERROR.compare_exchange(
+                    0,
+                    ev.error_code,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
+        }
+        return 0;
+    }
+    let prev = PREV_ERROR_HANDLER.load(Ordering::Acquire);
+    if prev != 0 {
+        let handler: XErrorHandler = unsafe { std::mem::transmute(prev) };
+        return unsafe { handler(display, event) };
+    }
+    0
 }
 
 #[repr(C)]
@@ -247,25 +292,6 @@ pub fn pointer_position() -> Result<(i32, i32), String> {
     }
 }
 
-/// Observe only pointer state, Escape, and X focus while a menu exists.
-/// Native Wayland keyboard events may be absent: never treat this as a global
-/// keyboard hook, and never change input focus or grab the keyboard.
-pub fn watch_menu_input(
-    changed: impl FnMut((i32, i32, u32, bool, c_ulong)) -> Result<(), String>,
-) -> Result<(), String> {
-    use std::io::Read;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-    let stopped = Arc::new(AtomicBool::new(false));
-    let eof = stopped.clone();
-    std::thread::spawn(move || {
-        let _ = std::io::stdin().read(&mut [0u8]);
-        eof.store(true, Ordering::Relaxed);
-    });
-    watch_input(|| stopped.load(Ordering::Relaxed), changed)
-}
 /// Cancellable in-process observer used by the Rust desktop. Never reads stdin.
 pub fn watch_input(
     stopped: impl Fn() -> bool,
@@ -423,6 +449,7 @@ struct CachedDisplay {
     foreground: unsafe extern "C" fn(*mut c_void, *mut c_void, c_ulong) -> c_int,
     fill: unsafe extern "C" fn(*mut c_void, c_ulong, *mut c_void, c_int, c_int, u32, u32) -> c_int,
     send: unsafe extern "C" fn(*mut c_void, c_ulong, c_int, c_long, *const Event) -> c_int,
+    set_error_handler: unsafe extern "C" fn(Option<XErrorHandler>) -> Option<XErrorHandler>,
     states: [c_ulong; 3],
     net_wm_state: c_ulong,
     net_wm_user_time: c_ulong,
@@ -481,6 +508,20 @@ fn with_display<R>(f: impl FnOnce(&CachedDisplay) -> Result<R, String>) -> Resul
             if display.is_null() {
                 return Err(t("Cannot connect to the XWayland display"));
             }
+            struct DisplayGuard {
+                display: *mut c_void,
+                close: unsafe extern "C" fn(*mut c_void) -> c_int,
+            }
+            impl Drop for DisplayGuard {
+                fn drop(&mut self) {
+                    if !self.display.is_null() {
+                        unsafe {
+                            (self.close)(self.display);
+                        }
+                    }
+                }
+            }
+            let mut display_guard = DisplayGuard { display, close };
             let states = [
                 atom(display, c"_NET_WM_STATE_ABOVE".as_ptr(), 0),
                 atom(display, c"_NET_WM_STATE_SKIP_TASKBAR".as_ptr(), 0),
@@ -491,7 +532,7 @@ fn with_display<R>(f: impl FnOnce(&CachedDisplay) -> Result<R, String>) -> Resul
             let net_wm_frame_timings = atom(display, c"_NET_WM_FRAME_TIMINGS".as_ptr(), 0);
             let wm_protocols = atom(display, c"WM_PROTOCOLS".as_ptr(), 0);
             let wm_delete_window = atom(display, c"WM_DELETE_WINDOW".as_ptr(), 0);
-            CachedDisplay {
+            let created = CachedDisplay {
                 display_name: wanted,
                 display,
                 close,
@@ -614,6 +655,10 @@ fn with_display<R>(f: impl FnOnce(&CachedDisplay) -> Result<R, String>) -> Resul
                         *const Event,
                     ) -> c_int
                 ),
+                set_error_handler: symbol!(
+                    "XSetErrorHandler",
+                    unsafe extern "C" fn(Option<XErrorHandler>) -> Option<XErrorHandler>
+                ),
                 states,
                 net_wm_state,
                 net_wm_user_time,
@@ -621,11 +666,34 @@ fn with_display<R>(f: impl FnOnce(&CachedDisplay) -> Result<R, String>) -> Resul
                 wm_protocols,
                 wm_delete_window,
                 _library: library,
-            }
+            };
+            display_guard.display = std::ptr::null_mut();
+            created
         };
         *guard = Some(created);
     }
-    f(guard.as_ref().unwrap())
+    let cx = guard.as_ref().unwrap();
+    struct ErrorTrapGuard<'a> {
+        cx: &'a CachedDisplay,
+        previous: Option<XErrorHandler>,
+    }
+    impl Drop for ErrorTrapGuard<'_> {
+        fn drop(&mut self) {
+            unsafe {
+                (self.cx.set_error_handler)(self.previous);
+            }
+            TRAP_WINDOW.store(0, Ordering::Release);
+            TRAP_DISPLAY.store(0, Ordering::Release);
+            PREV_ERROR_HANDLER.store(0, Ordering::Release);
+        }
+    }
+    TRAP_ERROR.store(0, Ordering::Release);
+    TRAP_WINDOW.store(0, Ordering::Release);
+    TRAP_DISPLAY.store(cx.display as usize, Ordering::Release);
+    let previous = unsafe { (cx.set_error_handler)(Some(private_x_error_handler)) };
+    PREV_ERROR_HANDLER.store(previous.map_or(0, |h| h as usize), Ordering::Release);
+    let _trap = ErrorTrapGuard { cx, previous };
+    f(cx)
 }
 
 /// Populate `GdkFrameTimings.refresh_interval` on an override-redirect GTK X11
@@ -662,8 +730,12 @@ pub fn focus_overlay(xid: u64) -> Result<(), String> {
     }
     let window = c_ulong::try_from(xid).map_err(|_| t("Invalid X11 window identifier"))?;
     with_display(|cx| unsafe {
+        TRAP_WINDOW.store(window as usize, Ordering::Release);
         (cx.focus)(cx.display, window, 1, 0);
         (cx.sync)(cx.display, 0);
+        if TRAP_ERROR.load(Ordering::Acquire) != 0 {
+            return Err(t("Invalid X11 window identifier"));
+        }
         Ok(())
     })
 }
@@ -714,6 +786,7 @@ fn configure_surface(
     }
     let window = c_ulong::try_from(xid).map_err(|_| t("Invalid X11 window identifier"))?;
     with_display(|cx| unsafe {
+        TRAP_WINDOW.store(window as usize, Ordering::Release);
         let display = cx.display;
         // A raw remap allocates new Composite storage even when GTK keeps its
         // GdkSurface, texture and render tree. Retain the *server-side pixels*
@@ -735,12 +808,21 @@ fn configure_surface(
         ) != 0;
         let retained = if remap && known_geometry && old_width > 0 && old_height > 0 {
             let pixmap = (cx.create_pixmap)(display, window, old_width, old_height, depth);
-            let gc = (cx.create_gc)(display, window, 0, std::ptr::null());
-            (cx.exposures)(display, gc, 0);
-            (cx.copy)(
-                display, window, pixmap, gc, 0, 0, old_width, old_height, 0, 0,
-            );
-            Some((pixmap, gc))
+            if pixmap != 0 {
+                let gc = (cx.create_gc)(display, window, 0, std::ptr::null());
+                if !gc.is_null() {
+                    (cx.exposures)(display, gc, 0);
+                    (cx.copy)(
+                        display, window, pixmap, gc, 0, 0, old_width, old_height, 0, 0,
+                    );
+                    Some((pixmap, gc))
+                } else {
+                    (cx.free_pixmap)(display, pixmap);
+                    None
+                }
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -845,6 +927,9 @@ fn configure_surface(
             (cx.send)(display, window, 0, 1 << 15, &event);
         }
         (cx.sync)(display, 0);
+        if TRAP_ERROR.load(Ordering::Acquire) != 0 {
+            return Err(t("Invalid X11 window identifier"));
+        }
         Ok(())
     })
 }
