@@ -580,3 +580,32 @@ fn polyline_arrow_vertices_edit_independently_while_active_and_lock_when_deselec
     e.select(None);
     assert!(!e.begin([100., 20.], None, 1.));
 }
+
+#[test]
+fn deleting_uncommitted_text_draft_leaves_undo_and_redo_stacks_intact() {
+    let mut e = EditorSession::new(1., 1.).with_text_measurer(|_, _| [80., 30.]);
+    assert!(e.add(shape(Kind::Rect)));
+    assert!(e.add(shape(Kind::Ellipse)));
+    e.undo();
+    assert_eq!(e.marks().len(), 1);
+    assert!(e.can_undo());
+    assert!(e.can_redo());
+
+    assert!(e.begin_text([40., 40.], None));
+    e.update_text("unsaved draft", 10);
+    let delete_handle = e
+        .current()
+        .unwrap()
+        .handles(1., 1.)
+        .into_iter()
+        .find(|h| h.kind == HandleKind::Delete)
+        .unwrap();
+    assert!(e.begin(delete_handle.point, Some(Kind::Text), 1.));
+    assert!(!e.is_text_editing());
+    assert_eq!(e.marks().len(), 1);
+    assert!(e.can_undo());
+    assert!(e.can_redo());
+    // Redo must still restore the undone Ellipse, proving no ghost Add/Remove was pushed.
+    e.redo();
+    assert_eq!(e.marks().len(), 2);
+}

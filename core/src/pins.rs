@@ -317,13 +317,16 @@ impl Board {
             }
         }
         if !deduped.iter().any(|g| g == DEFAULT_GROUP) {
+            if deduped.len() >= MAX_GROUPS {
+                return Err(t("Invalid saved pin data"));
+            }
             deduped.insert(0, DEFAULT_GROUP.into());
         }
         self.groups = deduped;
         for (i, p) in self.pins.iter_mut().enumerate() {
             p.id = i as u64 + 1;
             let trimmed = p.group.trim();
-            p.group = if trimmed.is_empty() {
+            p.group = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(DEFAULT_GROUP) {
                 DEFAULT_GROUP.into()
             } else {
                 trimmed.to_owned()
@@ -335,6 +338,13 @@ impl Board {
                 self.groups.push(p.group.clone());
             }
         }
+        let active_group = self.group.trim();
+        self.group = if active_group.is_empty() || active_group.eq_ignore_ascii_case(DEFAULT_GROUP)
+        {
+            DEFAULT_GROUP.into()
+        } else {
+            active_group.to_owned()
+        };
         if !self.groups.contains(&self.group) {
             self.group = DEFAULT_GROUP.into();
         }
@@ -524,7 +534,7 @@ impl Board {
     }
     pub fn rename_group(&mut self, old: &str, new: &str) -> Result<String, String> {
         let old = old.trim();
-        if old == DEFAULT_GROUP {
+        if old.eq_ignore_ascii_case(DEFAULT_GROUP) {
             return Err(t("The default pin group cannot be renamed"));
         }
         let Some(idx) = self.groups.iter().position(|g| g == old) else {
@@ -622,7 +632,7 @@ impl Board {
         migrate_to: Option<&str>,
     ) -> Result<(usize, Vec<u64>), String> {
         let target = name.trim();
-        if target == DEFAULT_GROUP {
+        if target.eq_ignore_ascii_case(DEFAULT_GROUP) {
             return Err(t("The default pin group cannot be deleted"));
         }
         if !self.groups.iter().any(|g| g == target) {
@@ -944,5 +954,20 @@ mod tests {
         let mut reloaded: Board = serde_json::from_str(&with_meta).unwrap();
         reloaded.restore().unwrap();
         assert_eq!(reloaded.group_color("review"), Some("#bd93f9"));
+
+        // Trimmed active group is restored and 64 non-default groups cannot overflow MAX_GROUPS.
+        let padded =
+            r##"{"version":1,"group":" review ","groups":["default","review"],"pins":[]}"##;
+        let mut padded_board: Board = serde_json::from_str(padded).unwrap();
+        padded_board.restore().unwrap();
+        assert_eq!(padded_board.group, "review");
+
+        let mut full_board = Board {
+            groups: (0..MAX_GROUPS).map(|i| format!("g{i}")).collect(),
+            ..Default::default()
+        };
+        assert!(full_board.restore().is_err());
+        assert!(reloaded.rename_group("Default", "Custom").is_err());
+        assert!(reloaded.remove_group("DEFAULT", None).is_err());
     }
 }

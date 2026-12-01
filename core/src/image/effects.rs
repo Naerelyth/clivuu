@@ -166,7 +166,7 @@ fn grid(source: [u32; 2], effect: Effect, size: u32) -> (u32, u32, f64, f64) {
 #[derive(Clone)]
 pub struct Source {
     pub(crate) dimensions: [u32; 2],
-    pub(crate) pixels: std::sync::Arc<[u8]>,
+    pub(crate) pixels: std::sync::Arc<Vec<u8>>,
 }
 impl Source {
     pub fn prepare(image: &RgbaImage, cancelled: impl Fn() -> bool) -> Result<Self, Error> {
@@ -190,7 +190,7 @@ impl Source {
         }
         Ok(Self {
             dimensions: [w, h],
-            pixels: pixels.into(),
+            pixels: std::sync::Arc::new(pixels),
         })
     }
 }

@@ -2,7 +2,10 @@
 //! Callers choose configuration and publication policy; no GTK or config IO here.
 use crate::{Result, i18n::t};
 use image::{ImageEncoder, RgbaImage};
-use std::{io::Write, path::Path};
+use std::{
+    io::{BufWriter, Write},
+    path::Path,
+};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Png,
@@ -42,9 +45,10 @@ pub fn write(source: Source<'_>, path: &Path, quality: i32, mut writer: impl Wri
         (_, Source::Pixels(image)) => std::borrow::Cow::Borrowed(image),
         (_, Source::Png(bytes)) => std::borrow::Cow::Owned(crate::image_ops::decode(bytes)?),
     };
+    let mut buffered = BufWriter::new(writer);
     if format == Format::Png {
         image::codecs::png::PngEncoder::new_with_quality(
-            writer,
+            &mut buffered,
             image::codecs::png::CompressionType::Fast,
             image::codecs::png::FilterType::Sub,
         )
@@ -65,9 +69,10 @@ pub fn write(source: Source<'_>, path: &Path, quality: i32, mut writer: impl Wri
         // PixPin's Qt JPEG path uses libjpeg quality scaling: 0 maps to 1,
         // then 5000/q below 50 or 200-2q above it. image uses the same
         // standard tables/scaling and baseline coefficient bounds.
-        image::codecs::jpeg::JpegEncoder::new_with_quality(writer, quality.max(1) as u8)
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buffered, quality.max(1) as u8)
             .encode_image(&rgb)?;
     }
+    buffered.flush()?;
     Ok(())
 }
 

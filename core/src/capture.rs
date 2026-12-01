@@ -415,7 +415,7 @@ impl Selection {
             return;
         }
         self.pointer = Some(p);
-        let edge = if self.selected {
+        let edge = if self.selected && !force_new {
             resize_edge(self.rect, p, margin)
         } else {
             [false; 4]
@@ -476,14 +476,15 @@ impl Selection {
         }
     }
     fn expanded(&self, r: Bounds, p: Point) -> Bounds {
-        let p = self.boundary_point(p).map(round);
+        let scale = self.scale_at(p);
+        let p = self.snap_at(self.boundary_point(p));
         self.bounds_from_points_scaled(
             [r.x.min(p[0]), r.y.min(p[1])],
             [
                 (r.x + r.width).max(p[0] + 1.),
                 (r.y + r.height).max(p[1] + 1.),
             ],
-            1.,
+            scale,
         )
     }
     pub fn end(&mut self) {
@@ -509,10 +510,21 @@ impl Selection {
         if self.selected {
             return;
         }
-        self.level = if delta < 0 {
-            self.level.saturating_sub(1)
+        let max_level = if self
+            .pointer
+            .is_some_and(|p| self.detect_windows && self.windows.iter().any(|r| contains(*r, p)))
+        {
+            2
         } else {
-            self.level.saturating_add(usize::from(delta > 0))
+            1
+        };
+        let current = self.level.min(max_level);
+        self.level = if delta < 0 {
+            current.saturating_sub(1)
+        } else if delta > 0 {
+            (current + 1).min(max_level)
+        } else {
+            current
         };
         if let Some(p) = self.pointer {
             self.hover(p);
@@ -567,6 +579,11 @@ impl Selection {
     /// Resize the edge named by the arrow, in source pixels rather than
     /// compositor logical units. Shrinking moves that same edge inward.
     pub fn adjust_edge(&mut self, direction: Point, shrink: bool, pixel: Point) {
+        if !direction.iter().all(|v| v.is_finite())
+            || !pixel.iter().all(|v| v.is_finite() && *v > 0.)
+        {
+            return;
+        }
         let mut r = self.rect;
         let amount = if shrink { -1. } else { 1. };
         if direction[0] < 0. {
@@ -1024,6 +1041,29 @@ mod tests {
         assert_eq!(s.rect.x, 100.5);
         assert_eq!(s.rect.y, 101.5);
         s.end();
+
+        // Expanding outside a HiDPI selection preserves existing half-pixel edges.
+        s.begin([500., 175.], 8., false);
+        assert_eq!(s.drag.unwrap().kind, DragKind::Expand);
+        assert_eq!(s.rect.x, 100.5);
+        assert_eq!(s.rect.y, 101.5);
+        s.cancel_drag();
+
+        // force_new starts a fresh selection even when pressed directly on a resize edge.
+        s.begin([100.5, 175.], 8., true);
+        assert_eq!(s.drag.unwrap().kind, DragKind::New);
+        s.cancel_drag();
+    }
+    #[test]
+    fn scroll_target_clamps_level_so_reverse_scroll_steps_back_immediately() {
+        let mut s = selection();
+        s.motion([-700., 200.]);
+        for _ in 0..20 {
+            s.scroll_target(1);
+        }
+        assert_eq!(s.rect, s.limit);
+        s.scroll_target(-1);
+        assert_eq!(s.rect, s.outputs[0].rect);
     }
 }
 

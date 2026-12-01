@@ -5,19 +5,37 @@ use clivuu_core::{
     paste::html::Document,
 };
 use gtk::{cairo, glib, pango};
+fn push_color_attr(out: &mut String, attr: &str, alpha_attr: &str, value: &str) {
+    if value.len() == 9
+        && value.starts_with('#')
+        && let Ok(alpha) = u8::from_str_radix(&value[7..9], 16)
+    {
+        let pango_alpha = (u32::from(alpha) * 65535 + 127) / 255;
+        out.push_str(&format!(
+            " {attr}=\"{}\" {alpha_attr}=\"{pango_alpha}\"",
+            glib::markup_escape_text(&value[..7])
+        ));
+    } else {
+        out.push_str(&format!(" {attr}=\"{}\"", glib::markup_escape_text(value)));
+    }
+}
+
 fn markup(document: &Document) -> String {
     let mut out = String::new();
     for run in &document.runs {
         let s = &run.style;
         out.push_str("<span insert_hyphens=\"false\"");
-        for (name, value) in [
-            ("foreground", s.foreground.as_deref()),
-            ("background", s.background.as_deref()),
-            ("font_family", s.family.as_deref()),
-        ] {
-            if let Some(v) = value {
-                out.push_str(&format!(" {name}=\"{}\"", glib::markup_escape_text(v)));
-            }
+        if let Some(fg) = s.foreground.as_deref() {
+            push_color_attr(&mut out, "foreground", "fgalpha", fg);
+        }
+        if let Some(bg) = s.background.as_deref() {
+            push_color_attr(&mut out, "background", "bgalpha", bg);
+        }
+        if let Some(family) = s.family.as_deref() {
+            out.push_str(&format!(
+                " font_family=\"{}\"",
+                glib::markup_escape_text(family)
+            ));
         }
         if let Some(size) = s.size {
             out.push_str(&format!(
@@ -62,7 +80,8 @@ fn pixels(mut surface: cairo::ImageSurface) -> Result<RgbaImage, String> {
             let c = |shift: u32| -> u8 {
                 (((v >> shift) & 255u32) * 255u32 + u32::from(a) / 2)
                     .checked_div(u32::from(a))
-                    .unwrap_or(0) as u8
+                    .unwrap_or(0)
+                    .min(255) as u8
             };
             image.put_pixel(x as u32, y as u32, Rgba([c(16), c(8), c(0), a]));
         }

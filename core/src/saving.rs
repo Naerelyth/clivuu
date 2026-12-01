@@ -1,7 +1,10 @@
 //! File-name templates shared by configuration, preview and
 //! publication. No desktop, clock, or GUI dependency is needed here.
 use crate::{Result, i18n::t};
-use std::path::{Path, PathBuf};
+use std::{
+    fmt::Write as _,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Media {
@@ -86,7 +89,7 @@ fn date(format: &str, context: &NameContext) -> Result<String> {
     let month = months[(time.month.saturating_sub(1) as usize).min(11)];
     let day = days[(time.weekday.saturating_sub(1) as usize).min(6)];
     let mut rest = format;
-    let mut output = String::new();
+    let mut output = String::with_capacity(format.len() + 8);
     while !rest.is_empty() {
         if let Some(quoted) = rest.strip_prefix('\'') {
             let end = quoted
@@ -96,34 +99,63 @@ fn date(format: &str, context: &NameContext) -> Result<String> {
             rest = &quoted[end + 1..];
             continue;
         }
-        let matched = [
-            ("yyyy", format!("{:04}", time.year)),
-            ("yy", format!("{:02}", time.year.rem_euclid(100))),
-            ("MMMM", month.to_owned()),
-            ("MMM", month[..3].to_owned()),
-            ("MM", format!("{:02}", time.month)),
-            ("M", time.month.to_string()),
-            ("dddd", day.to_owned()),
-            ("ddd", day[..3].to_owned()),
-            ("dd", format!("{:02}", time.day)),
-            ("d", time.day.to_string()),
-            ("HH", format!("{:02}", time.hour)),
-            ("H", time.hour.to_string()),
-            ("hh", format!("{:02}", time.hour)),
-            ("h", time.hour.to_string()),
-            ("mm", format!("{:02}", time.minute)),
-            ("m", time.minute.to_string()),
-            ("ss", format!("{:02}", time.second)),
-            ("s", time.second.to_string()),
-            ("zzz", format!("{:03}", time.millisecond)),
-            ("z", time.millisecond.to_string()),
-            ("t", context.timezone.clone()),
-        ]
-        .into_iter()
-        .find(|(token, _)| rest.starts_with(token));
-        if let Some((token, value)) = matched {
-            output.push_str(&value);
-            rest = &rest[token.len()..];
+        if let Some(after) = rest.strip_prefix("yyyy") {
+            let _ = write!(output, "{:04}", time.year);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("yy") {
+            let _ = write!(output, "{:02}", time.year.rem_euclid(100));
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("MMMM") {
+            output.push_str(month);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("MMM") {
+            output.push_str(&month[..3]);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("MM") {
+            let _ = write!(output, "{:02}", time.month);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('M') {
+            let _ = write!(output, "{}", time.month);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("dddd") {
+            output.push_str(day);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("ddd") {
+            output.push_str(&day[..3]);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("dd") {
+            let _ = write!(output, "{:02}", time.day);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('d') {
+            let _ = write!(output, "{}", time.day);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("HH").or_else(|| rest.strip_prefix("hh")) {
+            let _ = write!(output, "{:02}", time.hour);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('H').or_else(|| rest.strip_prefix('h')) {
+            let _ = write!(output, "{}", time.hour);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("mm") {
+            let _ = write!(output, "{:02}", time.minute);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('m') {
+            let _ = write!(output, "{}", time.minute);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("ss") {
+            let _ = write!(output, "{:02}", time.second);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('s') {
+            let _ = write!(output, "{}", time.second);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("zzz") {
+            let _ = write!(output, "{:03}", time.millisecond);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('z') {
+            let _ = write!(output, "{}", time.millisecond);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('t') {
+            output.push_str(&context.timezone);
+            rest = after;
         } else {
             let c = rest.chars().next().unwrap();
             if c.is_ascii_alphabetic() {
@@ -136,53 +168,79 @@ fn date(format: &str, context: &NameContext) -> Result<String> {
     Ok(output)
 }
 
+fn push_literal_segment(output: &mut String, segment: &str, last_literal_dot: &mut Option<usize>) {
+    for c in segment.chars() {
+        let pos = output.len();
+        output.push(c);
+        if c == '/' {
+            *last_literal_dot = None;
+        } else if c == '.' {
+            *last_literal_dot = Some(pos);
+        }
+    }
+}
+
 /// `$yyyy-MM-dd_HH-mm-ss$` expands local date/time. `$$` is a literal `$`.
 /// Relative subfolders are supported; absolute paths and parent traversal are rejected.
 pub fn render(template: &str, context: &NameContext, media: Media) -> Result<String> {
     let mut rest = template;
-    let mut output = String::new();
-    while let Some(start) = rest.find('$') {
-        output.push_str(&rest[..start]);
-        rest = &rest[start + 1..];
-        let end = rest
-            .find('$')
-            .ok_or_else(|| t("Unclosed date expression in file name template"))?;
-        match &rest[..end] {
-            "" => output.push('$'),
-            "uuid" => output.push_str(&context.uuid),
-            "unix" => output.push_str(&context.unix_seconds.to_string()),
-            "unix_ms" => output.push_str(&context.unix_millis.to_string()),
-            format => output.push_str(&date(format, context)?),
-        }
-        rest = &rest[end + 1..];
-    }
-    output.push_str(rest);
-    let mut expanded = String::new();
-    let mut tail = output.as_str();
-    while let Some(start) = tail.find('%') {
-        expanded.push_str(&tail[..start]);
-        tail = &tail[start + 1..];
-        let end = tail
-            .find('%')
-            .ok_or_else(|| t("Unclosed variable in file name template"))?;
-        let value = match &tail[..end] {
-            "" => "%",
-            "os" => &context.os,
-            "computername" => &context.computer_name,
-            "username" => &context.user_name,
-            _ => return Err(t("Unknown variable in file name template").into()),
-        };
-        expanded.extend(value.chars().map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\') {
-                '_'
-            } else {
-                c
+    let mut output = String::with_capacity(template.len() + 16);
+    let mut last_literal_dot: Option<usize> = None;
+    while let Some(pos) = rest.find(['$', '%']) {
+        push_literal_segment(&mut output, &rest[..pos], &mut last_literal_dot);
+        let delimiter = rest.as_bytes()[pos] as char;
+        rest = &rest[pos + 1..];
+        if delimiter == '$' {
+            let end = rest
+                .find('$')
+                .ok_or_else(|| t("Unclosed date expression in file name template"))?;
+            match &rest[..end] {
+                "" => output.push('$'),
+                "uuid" => {
+                    output.push_str(&context.uuid);
+                    last_literal_dot = None;
+                }
+                "unix" => {
+                    let _ = write!(output, "{}", context.unix_seconds);
+                    last_literal_dot = None;
+                }
+                "unix_ms" => {
+                    let _ = write!(output, "{}", context.unix_millis);
+                    last_literal_dot = None;
+                }
+                format => {
+                    output.push_str(&date(format, context)?);
+                    last_literal_dot = None;
+                }
             }
-        }));
-        tail = &tail[end + 1..];
+            rest = &rest[end + 1..];
+        } else {
+            let end = rest
+                .find('%')
+                .ok_or_else(|| t("Unclosed variable in file name template"))?;
+            let token = &rest[..end];
+            if token.is_empty() {
+                output.push('%');
+            } else {
+                let value = match token {
+                    "os" => &context.os,
+                    "computername" => &context.computer_name,
+                    "username" => &context.user_name,
+                    _ => return Err(t("Unknown variable in file name template").into()),
+                };
+                output.extend(value.chars().map(|c| {
+                    if c.is_control() || matches!(c, '/' | '\\') {
+                        '_'
+                    } else {
+                        c
+                    }
+                }));
+                last_literal_dot = None;
+            }
+            rest = &rest[end + 1..];
+        }
     }
-    expanded.push_str(tail);
-    let mut output = expanded;
+    push_literal_segment(&mut output, rest, &mut last_literal_dot);
     if output.is_empty()
         || output.len() > 4096
         || output.chars().any(|c| c.is_control() || c == '\\')
@@ -200,14 +258,22 @@ pub fn render(template: &str, context: &NameContext, media: Media) -> Result<Str
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.starts_with('.'));
-    if path.extension().is_none() && !hidden_stem {
-        let default_ext = match media {
-            Media::Image => "png",
-            Media::Video => "mp4",
-        };
-        output = format!("{output}.{default_ext}");
-    } else {
+    if hidden_stem || output.ends_with('.') {
         extension(path, media)?;
+    } else if extension(path, media).is_err() {
+        let explicit_non_media_ext = last_literal_dot.is_some_and(|dot| {
+            let suffix = &output[dot + 1..];
+            !suffix.is_empty() && !suffix.bytes().all(|b| b.is_ascii_digit())
+        });
+        if explicit_non_media_ext {
+            extension(path, media)?;
+        } else {
+            let default_ext = match media {
+                Media::Image => "png",
+                Media::Video => "mp4",
+            };
+            output = format!("{output}.{default_ext}");
+        }
     }
     if Path::new(&output)
         .file_name()
@@ -252,8 +318,10 @@ pub fn numbered(path: &Path, number: u32) -> PathBuf {
         return path.to_owned();
     }
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    let ext = path.extension().unwrap_or_default().to_string_lossy();
-    path.with_file_name(format!("{stem} ({number}).{ext}"))
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) if !ext.is_empty() => path.with_file_name(format!("{stem} ({number}).{ext}")),
+        _ => path.with_file_name(format!("{stem} ({number})")),
+    }
 }
 
 #[cfg(test)]
@@ -355,6 +423,31 @@ mod tests {
         assert_eq!(
             numbered(Path::new("/tmp/截图.png"), 2),
             Path::new("/tmp/截图 (2).png")
+        );
+        assert_eq!(
+            numbered(Path::new("/tmp/plain"), 2),
+            Path::new("/tmp/plain (2)")
+        );
+        assert_eq!(
+            render("Clivuu_$yyyy.MM.dd$", &NameContext::example(), Media::Image).unwrap(),
+            "Clivuu_2026.11.05.png"
+        );
+        assert_eq!(
+            render("report.2026", &NameContext::example(), Media::Image).unwrap(),
+            "report.2026.png"
+        );
+        let mut dotted_host = NameContext::example();
+        dotted_host.computer_name = "host.local".into();
+        dotted_host.timezone = "%username%".into();
+        dotted_host.user_name = "$yyyy$".into();
+        assert_eq!(
+            render("%computername%", &dotted_host, Media::Image).unwrap(),
+            "host.local.png"
+        );
+        // Single-pass expansion prevents `$...$` output from expanding `%...%` and vice versa.
+        assert_eq!(
+            render("$t$_%username%", &dotted_host, Media::Image).unwrap(),
+            "%username%_$yyyy$.png"
         );
     }
 }

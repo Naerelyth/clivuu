@@ -83,8 +83,14 @@ pub fn compose(
         let source = image_ops::load(&frame.path)?;
         let sx = f64::from(source.width()) / f64::from(r.width);
         let sy = f64::from(source.height()) / f64::from(r.height);
-        let (left, top) = (pixel(ix, r.x, sx), pixel(iy, r.y, sy));
-        let (sw, sh) = (pixel(ir, r.x, sx) - left, pixel(ib, r.y, sy) - top);
+        let (left, top) = (
+            pixel(ix, r.x, sx).clamp(0, i64::from(source.width().saturating_sub(1))),
+            pixel(iy, r.y, sy).clamp(0, i64::from(source.height().saturating_sub(1))),
+        );
+        let (sw, sh) = (
+            (pixel(ir, r.x, sx) - left).min(i64::from(source.width()) - left),
+            (pixel(ib, r.y, sy) - top).min(i64::from(source.height()) - top),
+        );
         if sw < 1 || sh < 1 {
             return Err(t("Invalid monitor layout").into());
         }
@@ -169,17 +175,22 @@ pub fn pins(
         let y = ((r.y - bounds.y) * scale).round() as i64;
         let width = (r.width * scale).round().max(1.) as u32;
         let height = (r.height * scale).round().max(1.) as u32;
-        let mut tile = if image.dimensions() == (width, height) {
-            image.clone()
+        if image.dimensions() == (width, height) && *opacity >= 1. {
+            imageops::overlay(&mut output, image, x, y);
         } else {
-            imageops::resize(image, width, height, imageops::FilterType::Triangle)
-        };
-        if *opacity < 1. {
-            for p in tile.pixels_mut() {
-                p[3] = (p[3] as f64 * opacity.clamp(0., 1.)).round() as u8;
+            let mut tile = if image.dimensions() == (width, height) {
+                image.clone()
+            } else {
+                imageops::resize(image, width, height, imageops::FilterType::Triangle)
+            };
+            if *opacity < 1. {
+                let factor = opacity.clamp(0., 1.);
+                for p in tile.pixels_mut() {
+                    p[3] = (p[3] as f64 * factor).round() as u8;
+                }
             }
+            imageops::overlay(&mut output, &tile, x, y);
         }
-        imageops::overlay(&mut output, &tile, x, y);
     }
     Ok((output, bounds))
 }

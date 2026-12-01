@@ -53,19 +53,107 @@ impl Document {
         }
     }
 }
+fn strip_important(value: &str) -> &str {
+    let trimmed = value.trim();
+    if let Some((head, tail)) = trimmed.rsplit_once('!')
+        && tail.trim().eq_ignore_ascii_case("important")
+    {
+        return head.trim();
+    }
+    trimmed
+}
+
+fn parse_rgb_channel(token: &str) -> Option<u8> {
+    let token = token.trim();
+    if let Some(pct) = token.strip_suffix('%') {
+        let v: f64 = pct.trim().parse().ok()?;
+        v.is_finite()
+            .then_some((v.clamp(0., 100.) * 2.55).round() as u8)
+    } else {
+        let v: f64 = token.parse().ok()?;
+        v.is_finite().then_some(v.clamp(0., 255.).round() as u8)
+    }
+}
+
+fn parse_alpha(token: &str) -> Option<u8> {
+    let token = token.trim();
+    if let Some(pct) = token.strip_suffix('%') {
+        let v: f64 = pct.trim().parse().ok()?;
+        v.is_finite()
+            .then_some((v.clamp(0., 100.) * 2.55).round() as u8)
+    } else {
+        let v: f64 = token.parse().ok()?;
+        v.is_finite()
+            .then_some((v.clamp(0., 1.) * 255.).round() as u8)
+    }
+}
+
+fn format_rgba_hex(r: u8, g: u8, b: u8, a: u8) -> Option<String> {
+    if a == 0 {
+        None
+    } else if a == 255 {
+        Some(format!("#{r:02x}{g:02x}{b:02x}"))
+    } else {
+        Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
+    }
+}
+
+fn parse_rgb_fn(s: &str) -> Option<String> {
+    let inner = s
+        .strip_prefix("rgba(")
+        .or_else(|| s.strip_prefix("rgb("))?
+        .strip_suffix(')')?
+        .trim();
+    if inner.is_empty() {
+        return None;
+    }
+    let (channels, alpha) = if inner.contains(',') {
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        match parts.as_slice() {
+            [r, g, b] => ([*r, *g, *b], None),
+            [r, g, b, a] => ([*r, *g, *b], Some(*a)),
+            _ => return None,
+        }
+    } else {
+        let (rgb_part, alpha_part) = match inner.split_once('/') {
+            Some((left, right)) => (left.trim(), Some(right.trim())),
+            None => (inner, None),
+        };
+        let parts: Vec<&str> = rgb_part.split_whitespace().collect();
+        if parts.len() != 3 {
+            return None;
+        }
+        ([parts[0], parts[1], parts[2]], alpha_part)
+    };
+    let r = parse_rgb_channel(channels[0])?;
+    let g = parse_rgb_channel(channels[1])?;
+    let b = parse_rgb_channel(channels[2])?;
+    let a = match alpha {
+        Some(token) => parse_alpha(token)?,
+        None => 255,
+    };
+    format_rgba_hex(r, g, b, a)
+}
+
 fn color(s: &str) -> Option<String> {
-    let s = s.trim().to_ascii_lowercase();
+    let s = strip_important(s).to_ascii_lowercase();
+    if s == "transparent" {
+        return None;
+    }
+    if s.starts_with("rgb(") || s.starts_with("rgba(") {
+        return parse_rgb_fn(&s);
+    }
     if let Some(h) = s.strip_prefix('#')
         && h.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        if h.len() == 6 {
-            return Some(s);
-        }
-        if h.len() == 3 {
-            return Some(format!(
-                "#{}",
-                h.chars().flat_map(|c| [c, c]).collect::<String>()
-            ));
+        let nib = |i: usize| u8::from_str_radix(&h[i..i + 1], 16).ok().map(|v| v * 17);
+        let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+        match h.len() {
+            6 => return Some(s),
+            3 => return format_rgba_hex(nib(0)?, nib(1)?, nib(2)?, 255),
+            4 => return format_rgba_hex(nib(0)?, nib(1)?, nib(2)?, nib(3)?),
+            8 => return format_rgba_hex(byte(0)?, byte(2)?, byte(4)?, byte(6)?),
+            _ => {}
         }
     }
     let hex = match s.as_str() {
@@ -84,14 +172,29 @@ fn color(s: &str) -> Option<String> {
         "olive" => "808000",
         "navy" => "000080",
         "teal" => "008080",
-        "aqua" => "00ffff",
+        "aqua" | "cyan" => "00ffff",
         "orange" => "ffa500",
         _ => return None,
     };
     Some(format!("#{hex}"))
 }
+
+fn background_color(s: &str) -> Option<String> {
+    let value = strip_important(s);
+    if let Some(c) = color(value) {
+        return Some(c);
+    }
+    let lower = value.to_ascii_lowercase();
+    if let Some(start) = lower.find("rgba(").or_else(|| lower.find("rgb("))
+        && let Some(end) = lower[start..].find(')')
+    {
+        return parse_rgb_fn(&lower[start..=start + end]);
+    }
+    value.split_whitespace().find_map(color)
+}
+
 fn size(s: &str) -> Option<f64> {
-    let s = s.trim();
+    let s = strip_important(s).to_ascii_lowercase();
     let (n, factor) = if let Some(s) = s.strip_suffix("px") {
         (s, 0.75)
     } else if let Some(s) = s.strip_suffix("pt") {
@@ -101,9 +204,10 @@ fn size(s: &str) -> Option<f64> {
     } else if let Some(s) = s.strip_suffix('%') {
         (s, 0.09)
     } else {
-        (s, 1.)
+        (s.as_str(), 1.)
     };
-    n.parse::<f64>()
+    n.trim()
+        .parse::<f64>()
         .ok()
         .map(|n| n * factor)
         .filter(|n| n.is_finite() && (1. ..=200.).contains(n))
@@ -111,10 +215,11 @@ fn size(s: &str) -> Option<f64> {
 fn css(style: &mut Style, attributes: &str) -> bool {
     let mut hidden = false;
     for declaration in attributes.split(';') {
-        let Some((key, value)) = declaration.split_once(':') else {
+        let Some((key, raw_value)) = declaration.split_once(':') else {
             continue;
         };
-        let value = value.trim();
+        let value = strip_important(raw_value);
+        let lower = value.to_ascii_lowercase();
         match key.trim().to_ascii_lowercase().as_str() {
             "color" => {
                 if let Some(v) = color(value) {
@@ -122,7 +227,7 @@ fn css(style: &mut Style, attributes: &str) -> bool {
                 }
             }
             "background" | "background-color" => {
-                if let Some(v) = color(value) {
+                if let Some(v) = background_color(value) {
                     style.background = Some(v);
                 }
             }
@@ -132,24 +237,25 @@ fn css(style: &mut Style, attributes: &str) -> bool {
                 }
             }
             "font-family" => {
-                style.family = Some(
-                    value
-                        .split(',')
-                        .next()
-                        .unwrap_or("Sans")
-                        .trim_matches(['\'', '"'])
-                        .to_owned(),
-                );
+                let family = value
+                    .split(',')
+                    .next()
+                    .unwrap_or("Sans")
+                    .trim()
+                    .trim_matches(['\'', '"']);
+                if !family.is_empty() {
+                    style.family = Some(family.to_owned());
+                }
             }
             "font-weight" => {
-                style.bold = value == "bold" || value.parse::<u32>().is_ok_and(|n| n >= 600)
+                style.bold = lower == "bold" || lower.parse::<u32>().is_ok_and(|n| n >= 600)
             }
-            "font-style" => style.italic = matches!(value, "italic" | "oblique"),
-            "text-decoration" => {
-                style.underline = value.contains("underline");
-                style.strike = value.contains("line-through");
+            "font-style" => style.italic = matches!(lower.as_str(), "italic" | "oblique"),
+            "text-decoration" | "text-decoration-line" => {
+                style.underline = lower.contains("underline");
+                style.strike = lower.contains("line-through");
             }
-            "display" if value == "none" => hidden = true,
+            "display" if lower == "none" => hidden = true,
             _ => {}
         }
     }
@@ -182,11 +288,15 @@ pub fn parse(input: &str) -> Result<Document, String> {
     let mut doc = Document::default();
     let mut stack: Vec<(String, Style, bool, bool)> = Vec::new();
     let mut skip = 0usize;
+    let mut raw_text: Option<&'static str> = None;
     let mut count = 0usize;
     for token in Tokenizer::new(input).flatten() {
         match token {
             Token::StartTag(tag) => {
-                let name = String::from_utf8_lossy(&tag.name).to_string();
+                if raw_text.is_some() {
+                    continue;
+                }
+                let name = String::from_utf8_lossy(&tag.name).to_ascii_lowercase();
                 let parent = stack.last();
                 let mut style = parent.map(|p| p.1.clone()).unwrap_or_default();
                 let preserve = parent.is_some_and(|p| p.3) || name == "pre";
@@ -201,8 +311,8 @@ pub fn parse(input: &str) -> Result<Document, String> {
                     "u" => style.underline = true,
                     "s" | "strike" | "del" => style.strike = true,
                     "code" | "pre" | "tt" => style.family = Some("Monospace".into()),
-                    "small" => style.size = Some(style.size.unwrap_or(9.) * 0.8),
-                    "big" => style.size = Some(style.size.unwrap_or(9.) * 1.2),
+                    "small" => style.size = Some((style.size.unwrap_or(9.) * 0.8).clamp(1., 200.)),
+                    "big" => style.size = Some((style.size.unwrap_or(9.) * 1.2).clamp(1., 200.)),
                     "h1" => {
                         style.bold = true;
                         style.size = Some(18.);
@@ -217,26 +327,31 @@ pub fn parse(input: &str) -> Result<Document, String> {
                     }
                     _ => {}
                 }
+                let mut alt_text: Option<String> = None;
                 for (key, value) in &tag.attributes {
+                    let key_lower = String::from_utf8_lossy(key).to_ascii_lowercase();
                     let value = String::from_utf8_lossy(value);
-                    match key.as_slice() {
-                        b"style" => hidden |= css(&mut style, &value),
-                        b"color" => {
+                    match key_lower.as_str() {
+                        "style" => hidden |= css(&mut style, &value),
+                        "color" => {
                             if let Some(v) = color(&value) {
                                 style.foreground = Some(v);
                             }
                         }
-                        b"bgcolor" => {
+                        "bgcolor" => {
                             if let Some(v) = color(&value) {
                                 style.background = Some(v);
                             }
                         }
-                        b"face" => style.family = Some(value.into()),
-                        b"size" if name == "font" => {
-                            if let Ok(n) = value.parse::<usize>() {
+                        "face" => style.family = Some(value.into()),
+                        "size" if name == "font" => {
+                            if let Ok(n) = value.trim().parse::<usize>() {
                                 style.size =
                                     Some([7., 8., 9., 10., 12., 16., 24.][n.clamp(1, 7) - 1]);
                             }
+                        }
+                        "alt" if name == "img" => {
+                            alt_text = Some(value.into_owned());
                         }
                         _ => {}
                     }
@@ -256,10 +371,8 @@ pub fn parse(input: &str) -> Result<Document, String> {
                     {
                         doc.push("\t", &style);
                     }
-                    if name == "img"
-                        && let Some(alt) = tag.attributes.get(b"alt".as_slice())
-                    {
-                        doc.push(&String::from_utf8_lossy(alt), &style);
+                    if let Some(alt) = alt_text {
+                        doc.push(&alt, &style);
                     }
                 }
                 if !tag.self_closing
@@ -274,11 +387,22 @@ pub fn parse(input: &str) -> Result<Document, String> {
                     if hidden {
                         skip += 1;
                     }
+                    if name == "script" {
+                        raw_text = Some("script");
+                    } else if name == "style" {
+                        raw_text = Some("style");
+                    }
                     stack.push((name, style, hidden, preserve));
                 }
             }
             Token::EndTag(tag) => {
-                let name = String::from_utf8_lossy(&tag.name);
+                let name = String::from_utf8_lossy(&tag.name).to_ascii_lowercase();
+                if let Some(expected) = raw_text {
+                    if name != expected {
+                        continue;
+                    }
+                    raw_text = None;
+                }
                 if let Some(index) = stack.iter().rposition(|p| p.0 == name) {
                     let hidden = stack[index].2;
                     for (_, _, hidden, _) in stack.drain(index..) {
@@ -291,7 +415,7 @@ pub fn parse(input: &str) -> Result<Document, String> {
                     }
                 }
             }
-            Token::String(bytes) if skip == 0 => {
+            Token::String(bytes) if skip == 0 && raw_text.is_none() => {
                 let text = String::from_utf8_lossy(&bytes);
                 let style = stack.last().map(|p| p.1.clone()).unwrap_or_default();
                 if stack.last().is_some_and(|p| p.3) {
@@ -369,5 +493,35 @@ mod tests {
                 .plain()
                 .contains("secret")
         );
+    }
+    #[test]
+    fn supports_rgb_rgba_hex8_important_uppercase_and_blocks_script_end_tag_leak() {
+        let html = concat!(
+            "<DIV STYLE='COLOR: rgb(17, 34, 51) !important; BACKGROUND: rgba(255, 128, 0, 0.5) none; FONT-WEIGHT: BOLD; FONT-SIZE: 16PX'>",
+            "Browser</DIV>",
+            "<span style='color: #112233cc; background-color: rgba(0, 0, 0, 0)'>VSCode</span>",
+            "<span style='color: rgb(10 20 30 / 100%)'>CSS4</span>",
+            "<p><script>var s = '</p>'; leaked_js();</script>safe</p>",
+            "<big><big><big><big><big><big><big><big><big><big><big><big><big><big><big><big><big><big><big><big>H</big></big></big></big></big></big></big></big></big></big></big></big></big></big></big></big></big></big></big></big>"
+        );
+        let d = parse(html).unwrap();
+        let browser = d.runs.iter().find(|r| r.text == "Browser").unwrap();
+        assert_eq!(browser.style.foreground.as_deref(), Some("#112233"));
+        assert_eq!(browser.style.background.as_deref(), Some("#ff800080"));
+        assert!(browser.style.bold);
+        assert_eq!(browser.style.size, Some(12.));
+
+        let vscode = d.runs.iter().find(|r| r.text == "VSCode").unwrap();
+        assert_eq!(vscode.style.foreground.as_deref(), Some("#112233cc"));
+        assert_eq!(vscode.style.background, None);
+
+        let css4 = d.runs.iter().find(|r| r.text == "CSS4").unwrap();
+        assert_eq!(css4.style.foreground.as_deref(), Some("#0a141e"));
+
+        assert!(!d.plain().contains("leaked_js"));
+        assert!(d.plain().contains("safe"));
+
+        let huge = d.runs.iter().find(|r| r.text == "H").unwrap();
+        assert!(huge.style.size.unwrap() <= 200.);
     }
 }

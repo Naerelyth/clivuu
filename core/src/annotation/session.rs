@@ -63,7 +63,9 @@ impl StylePatch {
             m.style.effect_level = level;
             m.style.effect_level = f64::from(m.style.mosaic_level());
         }
-        if let Some(w) = self.outline_width {
+        if let Some(w) = self.outline_width
+            && w.is_finite()
+        {
             m.style.outline_width = w.clamp(0., 8.);
         }
         if let Some(mode) = &self.outline_mode {
@@ -72,7 +74,9 @@ impl StylePatch {
                 m.style.outline_last_mode = mode.clone();
             }
         }
-        if let Some(size) = self.font_size {
+        if let Some(size) = self.font_size
+            && size.is_finite()
+        {
             m.style.font_size = if size == 0. {
                 18.
             } else {
@@ -95,6 +99,7 @@ struct Gesture {
     after: Mark,
     point: Point,
     handle: Handle,
+    opposite: Option<Point>,
     text: bool,
     draft_only: bool,
 }
@@ -585,6 +590,9 @@ impl EditorSession {
             self.cancel_gesture();
             self.select(None);
         }
+        if self.gesture.is_some() {
+            return;
+        }
         if let Some(level) = patch.font_size_value {
             self.set_text_size(level, group);
         }
@@ -631,7 +639,7 @@ impl EditorSession {
         self.refresh_preedit();
     }
     pub fn set_text_size(&mut self, value: f64, group: Option<u64>) {
-        if self.gesture.is_some() {
+        if self.gesture.is_some() || !value.is_finite() {
             return;
         }
         if group.is_none() {
@@ -822,17 +830,14 @@ impl EditorSession {
             return true;
         }
         if target.handle.kind == HandleKind::Delete {
-            if self.text.is_some() && self.current().and_then(|m| m.text.as_deref()) == Some("") {
-                if self.text.as_ref().unwrap().index.is_none() {
-                    self.cancel_text();
-                } else {
-                    self.commit_text();
+            if let Some(text) = &self.text {
+                let existing = text.index;
+                self.cancel_text();
+                if let Some(i) = existing {
+                    self.active = Some(i);
+                    self.remove();
                 }
                 return true;
-            }
-            if self.text.is_some() {
-                self.commit_text();
-                index = self.active;
             }
             self.active = index;
             self.remove();
@@ -863,18 +868,32 @@ impl EditorSession {
         } else {
             self.marks()[index.unwrap()].clone()
         };
+        let opposite = if target.handle.kind == HandleKind::Resize && before.kind != Kind::Text {
+            let handles = before.handles(self.unit, 1.);
+            target
+                .handle
+                .index
+                .and_then(|idx| handles.get((idx + 4) % 8))
+                .and_then(|h| h.local)
+        } else {
+            None
+        };
         self.gesture = Some(Gesture {
             index,
             after: before.clone(),
             before,
             point: p,
             handle: target.handle,
+            opposite,
             text: target.text,
             draft_only,
         });
         true
     }
     pub fn preview(&mut self, p: Point, shift: bool) {
+        if !p.iter().all(|v| v.is_finite()) {
+            return;
+        }
         let Some(g) = &self.gesture else {
             return;
         };
@@ -945,15 +964,17 @@ impl EditorSession {
                 let dy = p[1] - g.point[1] + h[1] - c[1];
                 let ratio = dx.hypot(dy) / distance(h, c).max(0.01);
                 let base = before.text_pixels(1.) / before.style.font_scale;
+                if !ratio.is_finite() || !base.is_finite() || base <= 0. {
+                    return;
+                }
                 n.sx = (t.sx * ratio).clamp(6. / base, 219. / base);
                 n.sy = n.sx;
                 next.transform = Some(n);
             }
             HandleKind::Resize => {
-                let h = g.handle.local.unwrap();
-                let opposite = before.handles(self.unit, 1.)[(g.handle.index.unwrap() + 4) % 8]
-                    .local
-                    .unwrap();
+                let (Some(h), Some(opposite)) = (g.handle.local, g.opposite) else {
+                    return;
+                };
                 let q = before.map_point(p, self.unit, true);
                 let q0 = before.map_point(g.point, self.unit, true);
                 let mut fx = if h[0] == opposite[0] {
@@ -966,6 +987,9 @@ impl EditorSession {
                 } else {
                     (h[1] + q[1] - q0[1] - opposite[1]) / (h[1] - opposite[1])
                 };
+                if !fx.is_finite() || !fy.is_finite() {
+                    return;
+                }
                 if shift {
                     let factor = if (fx - 1.).abs() > (fy - 1.).abs() {
                         fx
@@ -1022,7 +1046,13 @@ impl EditorSession {
             t.draft = g.after.clone();
         }
         if g.after.kind == Kind::Text {
-            let s = 0.25 + (g.after.text_level().clamp(1., 72.) - 1.) * 0.125;
+            let level = g.after.text_level();
+            let clamped = if level.is_finite() {
+                level.clamp(1., 72.)
+            } else {
+                1.
+            };
+            let s = 0.25 + (clamped - 1.) * 0.125;
             let style = self.styles.get_mut(&Kind::Text).unwrap();
             style.style.font_size = 18.;
             style.style.font_unit = "pt".into();

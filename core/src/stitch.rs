@@ -1020,6 +1020,9 @@ pub fn stitch(paths: &[String], destination: &str) -> Result<serde_json::Value> 
         copy_rows(&first, 0, cuts[0], &mut output, 0);
         for idx in 1..segments.len() {
             let frame = load(segments[idx - 1].0)?;
+            if frame.dimensions() != (width, original_height) {
+                return Err(t("Capture dimensions changed; select the region again").into());
+            }
             let start = cuts[idx - 1];
             let end = cuts[idx];
             copy_rows(
