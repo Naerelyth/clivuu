@@ -151,7 +151,7 @@ pub fn recognize_document(
 
     let reads = recognize_crops_batched(&recognizer, &dict, &crops)?;
     let mut lines: Vec<OcrLine> = Vec::with_capacity(crops.len());
-    for (bounds, read) in rects.into_iter().zip(reads.into_iter()) {
+    for (bounds, read) in rects.into_iter().zip(reads) {
         if is_noise(&bounds, &read, body_height) {
             continue;
         }

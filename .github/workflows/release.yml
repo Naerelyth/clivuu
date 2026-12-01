@@ -21,7 +21,9 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: "0"
+  CARGO_TARGET_DIR: /tmp/clivuu-target
   CARGO_TERM_COLOR: always
+  DEBIAN_FRONTEND: noninteractive
   PACKAGER: ${{ vars.CLIVUU_PACKAGER || 'Naerelyth <noreply@github.com>' }}
 
 jobs:
@@ -54,8 +56,11 @@ jobs:
 
       - name: Install build and test dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update \
+            -o Acquire::Retries=5 -o Acquire::http::Timeout=30 < /dev/null
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends \
+            -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
+            -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
             build-essential \
             pkg-config \
             cmake \
@@ -72,7 +77,7 @@ jobs:
             libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev \
             gstreamer1.0-plugins-base \
-            gstreamer1.0-plugins-good
+            gstreamer1.0-plugins-good < /dev/null
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -124,8 +129,11 @@ jobs:
 
       - name: Install Ubuntu build, runtime, and packaging dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update \
+            -o Acquire::Retries=5 -o Acquire::http::Timeout=30 < /dev/null
+          sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get install -y --no-install-recommends \
+            -o Acquire::Retries=5 -o Acquire::http::Timeout=30 \
+            -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
             build-essential \
             binutils \
             pkg-config \
@@ -154,7 +162,7 @@ jobs:
             gstreamer1.0-plugins-base \
             gstreamer1.0-plugins-good \
             gstreamer1.0-pipewire \
-            gstreamer1.0-pulseaudio
+            gstreamer1.0-pulseaudio < /dev/null
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
