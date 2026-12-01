@@ -51,10 +51,6 @@
     "sourceSha256": "03aa168c109459d2e65b0251cbd090bbf599cca483265df322fb8606c2694f79",
     "fixtureSha256": "03aa168c109459d2e65b0251cbd090bbf599cca483265df322fb8606c2694f79"
   },
-  "common/shadow-profile.js": {
-    "sourceSha256": "7f29e42a706fba3f14e8ef4d52c6b571e73321c51b29dcb6f402608f5253d07a",
-    "fixtureSha256": "7f29e42a706fba3f14e8ef4d52c6b571e73321c51b29dcb6f402608f5253d07a"
-  },
   "common/process.js": {
     "sourceSha256": "30e8cad2995f298adc054c1697c9e5dff32b366c73a82f7e321a506e7e2364a6",
     "fixtureSha256": "30e8cad2995f298adc054c1697c9e5dff32b366c73a82f7e321a506e7e2364a6"

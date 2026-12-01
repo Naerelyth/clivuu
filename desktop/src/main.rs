@@ -2,6 +2,7 @@
 use gtk::prelude::*;
 fn main() -> gtk::glib::ExitCode {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--ocr-worker")) {
+        clivuu_core::i18n::initialize(None);
         return match clivuu_core::ocr::worker::serve_stdio() {
             Ok(()) => gtk::glib::ExitCode::SUCCESS,
             Err(error) => {

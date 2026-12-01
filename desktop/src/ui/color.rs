@@ -311,7 +311,6 @@ impl ColorPanel {
     ) -> Self {
         let widget = column();
         widget.set_widget_name("clivuu-color-editor");
-        widget.add_css_class("clivuu-color-editor");
         if !dialog {
             widget.add_css_class("clivuu-color-inline");
             // Keep 4px inset inside PopupLayer's ScrolledWindow viewport so

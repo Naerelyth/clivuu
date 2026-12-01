@@ -199,9 +199,6 @@ impl Pin {
             p[1] >= r.y + r.height - m,
         ]
     }
-    pub fn resize(&mut self, start: &Pin, edge: [bool; 4], delta: [f64; 2]) {
-        self.resize_scaled(start, edge, delta, 1.);
-    }
     pub fn resize_scaled(&mut self, start: &Pin, edge: [bool; 4], delta: [f64; 2], scale: f64) {
         let r = start.rect();
         let [w, n, e, s] = edge;
@@ -494,9 +491,6 @@ impl Board {
         }
         self.hidden = false;
         Ok(())
-    }
-    pub fn create_group(&mut self, name: String) -> Result<(), String> {
-        self.create_group_with(&name, None, true, false).map(|_| ())
     }
     pub fn create_group_with(
         &mut self,
@@ -845,7 +839,7 @@ mod tests {
             .unwrap();
         let start = b.get(id).unwrap().clone();
         let p = b.get_mut(id).unwrap();
-        p.resize(&start, [true, false, false, false], [100., 0.]);
+        p.resize_scaled(&start, [true, false, false, false], [100., 0.], 1.);
         let r = p.rect();
         assert_eq!(r.x + r.width, 520.);
         assert_eq!(r.width, 400.);

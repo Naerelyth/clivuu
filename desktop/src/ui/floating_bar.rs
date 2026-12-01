@@ -373,7 +373,7 @@ pub(crate) fn confirm_popup(
         .build();
     let cancel = gtk::Button::builder()
         .label(t("Cancel"))
-        .css_classes(["clivuu-confirm-button", "clivuu-confirm-cancel"])
+        .css_classes(["clivuu-confirm-button"])
         .build();
     let confirm = gtk::Button::builder()
         .label(t(confirm_label_key))

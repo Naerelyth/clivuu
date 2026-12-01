@@ -56,7 +56,7 @@ for(const file of files){
  for(const literal of untranslatedGtk(source)) {
   assert.fail(`${file}:${source.slice(0,literal.start).split('\n').length}: untranslated GTK text: ${literal.text}`);
  }
- if(file.startsWith('desktop/src/ui/')||['desktop/src/editor/shortcuts.rs','core/src/pins/mouse.rs','core/src/annotation/arrows.rs'].includes(file)){
+ if(file.startsWith('desktop/src/ui/')||['desktop/src/editor/shortcuts.rs','core/src/pins/mouse.rs','core/src/annotation/arrow.rs'].includes(file)){
   for(const literal of rustSource(source).strings){
    const {text,start}=literal;
    if(!/[A-Za-z]{3}/.test(text)||(!text.includes(' ')&&!/^[A-Z][a-z]+$/.test(text)))continue;
@@ -67,4 +67,19 @@ for(const file of files){
   }
  }
 }
+const referenced=new Set();
+const allRust=[];
+function walk(directory,out){for(const item of readdirSync(join(root,directory),{withFileTypes:true})){const path=join(directory,item.name);if(item.isDirectory())walk(path,out);else if(item.isFile())out.push(path);}}
+for(const path of ['desktop/src','desktop/x11/src','desktop/examples','core/src','core/examples','cli/src'])walk(path,allRust);
+for(const file of allRust.filter(p=>p.endsWith('.rs'))){
+ for(const {text} of rustSource(read(file)).strings){if(Object.hasOwn(en,text))referenced.add(text);}
+}
+const auxFiles=[];walk('tests',auxFiles);auxFiles.push('core/config-defaults.json');
+const auxTexts=auxFiles.filter(p=>/\.(?:js|mjs|py|json)$/.test(p)).map(read);
+const orphans=Object.keys(en).filter(key=>{
+ if(referenced.has(key))return false;
+ const escaped=JSON.stringify(key).slice(1,-1);
+ return !auxTexts.some(text=>text.includes(key)||text.includes(escaped));
+});
+assert.deepEqual(orphans,[],`unreferenced catalog keys: ${orphans.slice(0,10).join(', ')}`);
 console.log(`i18n: ${catalogs.size} registered locales, ${Object.keys(en).length} messages, ${count} source literals, catalog/placeholder/translation integrity passed`);

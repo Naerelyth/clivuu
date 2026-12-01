@@ -114,17 +114,6 @@ pub fn draw_scaled(
     c.set_line_cap(cairo::LineCap::Round);
     c.set_line_join(cairo::LineJoin::Round);
     match kind {
-        "scroll-vertical" => {
-            line(c, &[12., 3., 12., 21.]);
-            line(c, &[8., 7., 12., 3., 16., 7.]);
-            line(c, &[8., 17., 12., 21., 16., 17.]);
-        }
-        "scroll-horizontal" => {
-            line(c, &[3., 12., 21., 12.]);
-            line(c, &[7., 8., 3., 12., 7., 16.]);
-            line(c, &[17., 8., 21., 12., 17., 16.]);
-        }
-
         "brush" | "highlight-free" => {
             c.set_line_width(1.9);
             c.move_to(4.2, 18.4);

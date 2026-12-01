@@ -71,28 +71,7 @@ pub fn save(image: &RgbaImage, path: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn save_rgba(pixels: Vec<u8>, width: u32, height: u32, path: &str) -> Result<()> {
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(t("The image exceeds 48 megapixels or has invalid dimensions").into());
-    }
-    let image = RgbaImage::from_raw(width, height, pixels)
-        .ok_or_else(|| t("The image exceeds 48 megapixels or has invalid dimensions"))?;
-    save(&image, path)
-}
-
-pub fn composite_cursor(
-    source: &str,
-    cursor: &str,
-    destination: &str,
-    rect: crate::protocol::Rect,
-) -> Result<()> {
-    let mut image = load(source)?;
-    composite_cursor_image(&mut image, load(cursor)?, rect)?;
-    save(&image, destination)
-}
-
-/// Shared in-memory path used by the native static capture service. The CLI
-/// file adapter above uses precisely the same resampling and alpha rules.
+/// Shared in-memory cursor compositor used by the native static capture service.
 pub fn composite_cursor_image(
     image: &mut RgbaImage,
     cursor: RgbaImage,
@@ -168,29 +147,6 @@ pub fn composite_cursor_image(
     Ok(())
 }
 
-pub fn crop(source: &str, destination: &str, rect: crate::protocol::Rect) -> Result<()> {
-    let rect = rect.validate()?;
-    let image = load(source)?;
-    if rect.x < 0
-        || rect.y < 0
-        || rect.x + i64::from(rect.width) > i64::from(image.width())
-        || rect.y + i64::from(rect.height) > i64::from(image.height())
-    {
-        return Err(t("The crop is outside the image").into());
-    }
-    save(
-        &image::imageops::crop_imm(
-            &image,
-            rect.x as u32,
-            rect.y as u32,
-            rect.width,
-            rect.height,
-        )
-        .to_image(),
-        destination,
-    )
-}
-
 /// Region export shared by direct desktop capture and its native pixel mapping.
 pub fn crop_capture(image: &RgbaImage, region: crate::capture::RasterRegion) -> Result<RgbaImage> {
     let r = region.source;
@@ -227,61 +183,16 @@ pub fn crop_capture(image: &RgbaImage, region: crate::capture::RasterRegion) -> 
     )
 }
 
-pub fn prepare_pin(source: &str, destination: &str) -> Result<serde_json::Value> {
-    let image = load(source)?;
-    let (w, h) = image.dimensions();
-    let ratio = 1.0_f64
-        .min(4096.0 / f64::from(w.max(h)))
-        .min((8_000_000.0 / (f64::from(w) * f64::from(h))).sqrt());
-    let image = if ratio < 1.0 {
-        image::imageops::resize(
-            &image,
-            (f64::from(w) * ratio).round().max(1.0) as u32,
-            (f64::from(h) * ratio).round().max(1.0) as u32,
-            image::imageops::FilterType::Triangle,
-        )
-    } else {
-        image
-    };
-    save(&image, destination)?;
-    Ok(
-        serde_json::json!({"width": image.width(), "height": image.height(),
-        "originalWidth": w, "originalHeight": h}),
-    )
-}
-
-pub fn transform(source: &str, destination: &str, operation: &str) -> Result<()> {
-    let image = load(source)?;
-    let result = match operation {
-        "rotate-right" => image::imageops::rotate90(&image),
-        "rotate-left" => image::imageops::rotate270(&image),
-        "flip-horizontal" => image::imageops::flip_horizontal(&image),
-        "flip-vertical" => image::imageops::flip_vertical(&image),
-        _ => return Err(t("Unknown image transformation").into()),
-    };
-    save(&result, destination)
-}
-
 #[cfg(test)]
 mod cursor_tests {
     use super::*;
     #[test]
     fn transparent_cursor_scales_clips_and_preserves_source() {
-        let directory = format!("/tmp/clivuu-cursor-core-{}", std::process::id());
-        fs::create_dir_all(&directory).unwrap();
-        let source = format!("{directory}/source.png");
-        let cursor = format!("{directory}/cursor.png");
-        let output = format!("{directory}/output.png");
-        save(
-            &RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 255])),
-            &source,
-        )
-        .unwrap();
-        save_rgba([255, 0, 0, 128].repeat(4), 2, 2, &cursor).unwrap();
-        composite_cursor(
-            &source,
-            &cursor,
-            &output,
+        let mut image = RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 255]));
+        let cursor = RgbaImage::from_raw(2, 2, [255, 0, 0, 128].repeat(4)).unwrap();
+        composite_cursor_image(
+            &mut image,
+            cursor,
             crate::protocol::Rect {
                 x: -1,
                 y: -2,
@@ -290,25 +201,15 @@ mod cursor_tests {
             },
         )
         .unwrap();
-        let image = load(&output).unwrap();
         assert_eq!(image.get_pixel(0, 0).0, [255, 127, 127, 255]);
         assert_eq!(image.get_pixel(3, 0).0, [255, 255, 255, 255]);
         assert_eq!(image.get_pixel(0, 2).0, [255, 255, 255, 255]);
-        assert_eq!(
-            load(&source).unwrap().get_pixel(0, 0).0,
-            [255, 255, 255, 255]
-        );
-        assert!(save_rgba(vec![], 0, 2, &cursor).is_err());
-        save(
-            &RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255])),
-            &source,
-        )
-        .unwrap();
-        save_rgba(vec![0, 0, 0, 0, 255, 255, 255, 255], 2, 1, &cursor).unwrap();
-        composite_cursor(
-            &source,
-            &cursor,
-            &output,
+
+        let mut edge = RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]));
+        let cursor = RgbaImage::from_raw(2, 1, vec![0, 0, 0, 0, 255, 255, 255, 255]).unwrap();
+        composite_cursor_image(
+            &mut edge,
+            cursor,
             crate::protocol::Rect {
                 x: 0,
                 y: 0,
@@ -317,9 +218,7 @@ mod cursor_tests {
             },
         )
         .unwrap();
-        let edge = load(&output).unwrap();
         assert_eq!(edge.get_pixel(1, 0).0, [64, 64, 64, 255]);
         assert_eq!(edge.get_pixel(2, 0).0, [191, 191, 191, 255]);
-        fs::remove_dir_all(directory).unwrap();
     }
 }

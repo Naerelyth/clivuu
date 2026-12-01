@@ -16,7 +16,7 @@ pub use model::{
 };
 pub use selection::{LineSelection, OcrSelection};
 
-use crate::{Result, i18n::t, image::RgbaImage, image_ops::load};
+use crate::{Result, i18n::t, image::RgbaImage};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineAvailability {
@@ -27,16 +27,6 @@ pub struct EngineAvailability {
 }
 
 impl EngineAvailability {
-    pub fn can_recognize(&self, choice: OcrEngineChoice) -> bool {
-        match choice {
-            OcrEngineChoice::Paddle => self.runtime_ready && self.any_model_ready,
-            OcrEngineChoice::Tesseract => self.tesseract_ready,
-            OcrEngineChoice::Auto => {
-                (self.runtime_ready && self.any_model_ready) || self.tesseract_ready
-            }
-        }
-    }
-
     pub fn needs_paddle_download(&self, choice: OcrEngineChoice) -> bool {
         match choice {
             OcrEngineChoice::Tesseract => false,
@@ -100,27 +90,6 @@ fn recognize_paddle(image: &RgbaImage, model_id: &str) -> Result<OcrDocument> {
         t("PP-OCRv5 language model is not installed; download it in Settings -> OCR")
     })?;
     paddle::recognize_document(image, ort.path(), spec, &files)
-}
-
-/// Backwards-compatible file-based plain-text OCR entry point (`clivuu worker ocr`).
-pub fn recognize(path: &str, languages: &str) -> Result<String> {
-    recognize_image(&load(path)?, languages)
-}
-
-/// Backwards-compatible image-based plain-text OCR entry point.
-pub fn recognize_image(image: &RgbaImage, languages: &str) -> Result<String> {
-    // Validate explicit language parameter first to preserve existing contract checks.
-    tesseract::validate_languages(languages)?;
-    let mut settings = crate::config::read()
-        .map(|vals| OcrSettings::from_values(&vals))
-        .unwrap_or_default();
-    settings.tesseract_languages = languages.to_owned();
-    let doc = recognize_document(image, &settings)?;
-    let mut text = doc.full_text(settings.smart_paragraphs);
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    Ok(text)
 }
 
 #[cfg(test)]

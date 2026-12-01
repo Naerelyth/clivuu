@@ -1,5 +1,4 @@
 window.clivuu-layer { background: transparent; }
-.clivuu-portable-pin { background: transparent; padding: 0; }
 .clivuu-portable-menu-scroll {
     background: @pin_menu_bg;
     color: @pin_menu_fg;

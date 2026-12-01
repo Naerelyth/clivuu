@@ -159,7 +159,6 @@ pub fn validate(key: &str, value: &Value) -> Result<()> {
             .is_some_and(|a| !a.contains(value))
         || (spec["absolute"] == true && !text.is_empty() && !Path::new(text).is_absolute())
         || (spec["color"] == true
-            && !(spec["optional"] == true && text.is_empty())
             && !(text.len() == if spec["alpha"] == true { 9 } else { 7 }
                 && text.starts_with('#')
                 && text[1..].bytes().all(|b| b.is_ascii_hexdigit())))

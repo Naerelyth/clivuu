@@ -5,10 +5,7 @@ use clivuu_core::{
     recording::{MaterialInfo, PlaybackEdit},
 };
 use gst::prelude::*;
-use std::{
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::path::Path;
 
 pub(super) struct Frame {
     pub bytes: Vec<u8>,
@@ -19,7 +16,6 @@ pub(super) struct Frame {
 pub(super) struct Player {
     pipeline: gst::Pipeline,
     frames: async_channel::Receiver<Frame>,
-    playing: AtomicBool,
 }
 impl Player {
     pub fn open(path: &Path, info: &MaterialInfo) -> Result<Self, String> {
@@ -104,7 +100,6 @@ impl Player {
             Ok(Self {
                 pipeline: pipeline.clone(),
                 frames: rx,
-                playing: AtomicBool::new(false),
             })
         })();
         if result.is_err() {
@@ -128,7 +123,6 @@ impl Player {
                 gst::State::Paused
             })
             .map_err(|e| e.to_string())?;
-        self.playing.store(playing, Ordering::Relaxed);
         Ok(())
     }
     pub fn edit(

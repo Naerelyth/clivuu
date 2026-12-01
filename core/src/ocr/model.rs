@@ -85,22 +85,6 @@ impl RectF {
         )
         .unwrap_or(self)
     }
-
-    pub fn contains(self, x: f32, y: f32) -> bool {
-        x >= self.left() && x <= self.right() && y >= self.top() && y <= self.bottom()
-    }
-
-    pub fn scaled(self, factor: f32) -> Self {
-        if !factor.is_finite() || factor <= 0.0 {
-            return self;
-        }
-        Self {
-            x: self.x * factor,
-            y: self.y * factor,
-            width: self.width * factor,
-            height: self.height * factor,
-        }
-    }
 }
 
 /// One visual text line with character-level X boundaries (`char_count + 1` values).
@@ -180,31 +164,11 @@ impl OcrDocument {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
-    }
-
     /// Extract all recognized text in reading order.
     pub fn full_text(&self, smart_paragraphs: bool) -> String {
         let mut sel = super::selection::OcrSelection::default();
         sel.set_document(self.clone());
         sel.all_text(smart_paragraphs)
-    }
-
-    /// Scale pixel-space line and block geometry into logical coordinates (`1.0 / scale`).
-    pub fn scale_by(&mut self, factor: f32) {
-        if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() <= f32::EPSILON {
-            return;
-        }
-        for line in &mut self.lines {
-            line.bounds = line.bounds.scaled(factor);
-            for x in &mut line.char_x {
-                *x *= factor;
-            }
-        }
-        for block in &mut self.blocks {
-            block.bounds = block.bounds.scaled(factor);
-        }
     }
 }
 

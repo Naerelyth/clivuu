@@ -36,10 +36,6 @@ pub enum Output {
     PreviousCapture,
     NextCapture,
 }
-pub fn save_shortcut(key: gtk::gdk::Key, modifiers: gtk::gdk::ModifierType) -> Option<Output> {
-    crate::editor::shortcuts::output(key, modifiers)
-        .filter(|action| matches!(action, Output::Save | Output::QuickSave))
-}
 type ToolbarState = (Tool, bool, bool, bool, clivuu_core::i18n::Language);
 struct Inner {
     widget: gtk::Box,

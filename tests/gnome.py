@@ -54,7 +54,7 @@ if args.rust_scrolling_grid:
     grid=directory/'nautilus-grid';grid.mkdir()
     words=['amber','birch','cedar','delta','elm','fern','grove','hazel']
     for n in range(240):(grid/f'folder-{n:03d}-{words[n%len(words)]}').mkdir()
-for name in ['fixture.js','x11-remap.py','x11-shape.py','gnome-session.sh','media-isolation.py','clipboard-read.js','clipboard-owner.js']:
+for name in ['fixture.js','x11-shape.py','gnome-session.sh','media-isolation.py','clipboard-read.js','clipboard-owner.js']:
     shutil.copy2(ROOT/'tests'/name,directory/name)
 if args.rust_monitors or args.rust_mouse:
     shutil.copy2(ROOT/'tests/x11-root-cursor.py',directory)

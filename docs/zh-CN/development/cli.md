@@ -83,8 +83,8 @@ clivuu paste --pos 200 160
 | `reopen-capture [INDEX]` | 贴出指定索引的最近截图（默认 `0` 为最新），或前置闪烁对应贴图 |
 | `clear-snip-history` | 清空内存截图快照、历史选区列表与上次选区 |
 | `pick-color` | 启动屏幕取色并复制 HEX 色值 |
-| `barcode-scan` | 通过桌面服务框选屏幕区域并复制内置 `rxing` 识别的条码内容 |
-| `barcode-decode FILE` | 通过桌面服务解码 `FILE` 并复制到剪贴板及打印 JSON（离线无界面解码可运行 `clivuu worker barcode --input FILE`） |
+| `barcode-scan` | 通过桌面服务框选屏幕区域并复制 `zbarimg` 识别的条码内容 |
+| `barcode-decode FILE` | 通过桌面服务解码 `FILE` 并复制到剪贴板及打印 JSON（离线无界面解码可运行 `clivuu worker barcode FILE`） |
 | `open-preferences` | 打开首选项窗口 |
 | `start`、`status` | 启动后台服务 / 以 JSON 输出桌面环境、会话类型、显示后端、配置路径与可选工具（`ffmpeg`、`ffprobe`、`lp`、OCR 运行时与引擎） |
 | `restart`、`exit` | 落盘状态并重启或停止桌面服务 |

@@ -382,19 +382,6 @@ impl EditorSession {
         }
         after
     }
-    pub fn set_text_metrics(&mut self, size: Point) {
-        if !size.iter().all(|v| v.is_finite() && *v > 0.) {
-            return;
-        }
-        let Some(t) = &self.text else {
-            return;
-        };
-        let before = t.draft.clone();
-        let mut next = before.clone();
-        next.text_size = Some(size);
-        let next = self.keep_origin(&before, next);
-        self.text.as_mut().unwrap().draft = next;
-    }
     pub fn set_text_preedit(&mut self, size: Option<Point>) {
         let Some(t) = &self.text else {
             return;

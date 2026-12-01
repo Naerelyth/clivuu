@@ -83,8 +83,8 @@ Source flags (`--clipboard`, `--plain`, `--html`, `--files`) are mutually exclus
 | `reopen-capture [INDEX]` | Pin record `INDEX` (`0` = newest), or reveal/flash its existing pin independently of clipboard |
 | `clear-snip-history` | Clear in-memory capture records, region history, and last region |
 | `pick-color` | Open color sampling tool and copy HEX readout |
-| `barcode-scan` | Capture a screen region via the desktop service and copy decoded QR/barcode text |
-| `barcode-decode FILE` | Decode `FILE` through the desktop service, copy result to clipboard, and print JSON (use `clivuu worker barcode --input FILE` offline without the desktop service) |
+| `barcode-scan` | Capture a screen region via the desktop service and copy decoded QR/barcode text (`zbarimg`) |
+| `barcode-decode FILE` | Decode `FILE` through the desktop service, copy result to clipboard, and print JSON (use `clivuu worker barcode FILE` offline without the desktop service) |
 | `open-preferences` | Open Preferences window |
 | `start`, `status` | Launch desktop service / print JSON with desktop environment, session type, overlay/pin backend, config path, and optional helpers (`ffmpeg`, `ffprobe`, `lp`, OCR engines/runtime) |
 | `restart`, `exit` | Flush state and relaunch / stop desktop service |

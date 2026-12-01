@@ -409,7 +409,6 @@ fn extract_db_boxes(
     let len = (w * h) as usize;
     let mut visited = vec![0u8; len];
     let mut stack = Vec::new();
-    let mut pixels = Vec::new();
     let mut boundary = Vec::new();
     let mut out = Vec::new();
 
@@ -421,16 +420,16 @@ fn extract_db_boxes(
             }
             visited[start] = 1;
             stack.clear();
-            pixels.clear();
             boundary.clear();
             stack.push((sx, sy));
 
             let (mut min_x, mut max_px, mut min_y, mut max_py) = (sx, sx, sy, sy);
+            let mut pixel_count = 0usize;
             let mut score_sum = 0.0f32;
 
             while let Some((cx, cy)) = stack.pop() {
                 let idx = (cy * w + cx) as usize;
-                pixels.push((cx, cy));
+                pixel_count += 1;
                 score_sum += prob[idx];
                 min_x = min_x.min(cx);
                 max_px = max_px.max(cx);
@@ -466,10 +465,10 @@ fn extract_db_boxes(
                 }
             }
 
-            if max_px - min_x < 2 || max_py - min_y < 2 || pixels.len() < 6 {
+            if max_px - min_x < 2 || max_py - min_y < 2 || pixel_count < 6 {
                 continue;
             }
-            let mean_score = score_sum / pixels.len() as f32;
+            let mean_score = score_sum / pixel_count as f32;
             if mean_score < DETECT_BOX_THRESHOLD {
                 continue;
             }

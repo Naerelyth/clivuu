@@ -287,28 +287,36 @@ impl Subbar {
         let spin = gtk::SpinButton::with_range(min, max, step);
         spin.set_focusable(true);
         spin.set_digits(if step < 1. { 2 } else { 0 });
-        let sample = gtk::Label::builder()
-            .width_chars(2)
-            .valign(gtk::Align::Center)
-            .halign(gtk::Align::Center)
-            .yalign(0.5)
-            .build();
-        let width = gtk::DrawingArea::builder()
-            .content_width(22)
-            .content_height(22)
-            .build();
-        width.set_widget_name("stroke-width-preview");
-        let shown = Rc::new(Cell::new(3.));
-        let v = shown.clone();
-        let weak = Rc::downgrade(&self.0);
-        width.set_draw_func(move |a, c, w, h| {
-            if let Some(inner) = weak.upgrade() {
-                stroke_indicator(a, c, w, h, v.get(), inner.image_scale.get());
+        enum Preview {
+            Stroke(gtk::DrawingArea, Rc<Cell<f64>>),
+            Text(gtk::Label),
+        }
+        let (child, preview): (gtk::Widget, Preview) = match kind {
+            SpinKind::StrokeWidth | SpinKind::EraserWidth => {
+                let width = gtk::DrawingArea::builder()
+                    .content_width(22)
+                    .content_height(22)
+                    .build();
+                width.set_widget_name("stroke-width-preview");
+                let shown = Rc::new(Cell::new(3.));
+                let v = shown.clone();
+                let weak = Rc::downgrade(&self.0);
+                width.set_draw_func(move |a, c, w, h| {
+                    if let Some(inner) = weak.upgrade() {
+                        stroke_indicator(a, c, w, h, v.get(), inner.image_scale.get());
+                    }
+                });
+                (width.clone().upcast(), Preview::Stroke(width, shown))
             }
-        });
-        let child: gtk::Widget = match kind {
-            SpinKind::StrokeWidth | SpinKind::EraserWidth => width.clone().upcast(),
-            SpinKind::MarkerSize | SpinKind::FontSize => sample.clone().upcast(),
+            SpinKind::MarkerSize | SpinKind::FontSize => {
+                let sample = gtk::Label::builder()
+                    .width_chars(2)
+                    .valign(gtk::Align::Center)
+                    .halign(gtk::Align::Center)
+                    .yalign(0.5)
+                    .build();
+                (sample.clone().upcast(), Preview::Text(sample))
+            }
         };
         let keys = gtk::EventControllerKey::builder()
             .propagation_phase(gtk::PropagationPhase::Capture)
@@ -353,7 +361,6 @@ impl Subbar {
         if kind == SpinKind::FontSize {
             spin.set_digits(2);
             button.set_valign(gtk::Align::Center);
-            button.add_css_class("clivuu-font-size");
         }
         let weak = Rc::downgrade(&self.0);
         spin.connect_value_changed(move |s| {
@@ -364,9 +371,15 @@ impl Subbar {
         self.update(move |m, scale| {
             let v = value(m, scale);
             spin.set_value(v);
-            shown.set(v);
-            width.queue_draw();
-            sample.set_label(&size_label(v));
+            match &preview {
+                Preview::Stroke(width, shown) => {
+                    shown.set(v);
+                    width.queue_draw();
+                }
+                Preview::Text(sample) => {
+                    sample.set_label(&size_label(v));
+                }
+            }
         });
     }
     fn fills(&self, kind: Kind) {
@@ -410,7 +423,6 @@ impl Subbar {
                     })
                 },
             );
-            b.add_css_class("clivuu-fill");
             if let Some(picture) = b.child() {
                 self.update(move |_, _| picture.queue_draw());
             }

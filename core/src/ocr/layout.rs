@@ -261,13 +261,6 @@ pub fn sort_lines_by_rows(lines: &mut Vec<OcrLine>) {
     *lines = ordered;
 }
 
-pub fn union_rect(a: Option<RectF>, b: RectF) -> Option<RectF> {
-    Some(match a {
-        Some(a) => a.union(b),
-        None => b,
-    })
-}
-
 fn union_bounds(idxs: &[usize], lines: &[OcrLine]) -> RectF {
     let (mut l, mut t, mut r, mut b) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for &i in idxs {

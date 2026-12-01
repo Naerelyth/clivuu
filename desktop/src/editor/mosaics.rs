@@ -75,9 +75,6 @@ impl Mosaics {
                 .find_map(|spec| state.failed.get(spec).cloned())
         })
     }
-    pub fn generation(&self) -> u64 {
-        self.0.generation.get()
-    }
     pub fn fork(&self, wanted: Vec<TileSpec>) -> Option<Self> {
         let state = self.0.state.borrow();
         let source = state.source.clone();

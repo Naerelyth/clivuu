@@ -182,19 +182,7 @@ impl CommandSpec {
 pub const SHELL_CHOICES: &[&str] = &["bash", "zsh", "fish"];
 
 /// Known internal operations for `clivuu worker`.
-pub const WORKER_OPS: &[(&str, &str)] = &[
-    ("pin", "<SRC> <DST>"),
-    ("normalize", "<SRC> <DST>"),
-    ("crop", "<SRC> <DST> <RECT_JSON>"),
-    ("composite-cursor", "<SRC> <CURSOR> <DST> <RECT_JSON>"),
-    ("transform", "<SRC> <DST> <OP>"),
-    ("compose", "<FRAMES_JSON> <DST> <OPTIONS_JSON>"),
-    ("match", "<PREV> <CURR>"),
-    ("stitch", "<PATHS_JSON> <DST>"),
-    ("ocr", "<IMAGE> <LANGUAGES>"),
-    ("ocr-document", ""),
-    ("barcode", "<IMAGE>"),
-];
+pub const WORKER_OPS: &[(&str, &str)] = &[("ocr-document", ""), ("barcode", "<IMAGE>")];
 
 const IMAGE_OUTPUT_TARGETS: &[&str] = &[
     "clipboard",
@@ -1183,10 +1171,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "worker",
         category: Category::Service,
         dispatch: DispatchKind::LocalWorker,
-        summary: || t("Internal image, OCR, and stitching worker invoked by clivuu-desktop"),
+        summary: || t("Internal OCR and barcode worker invoked by clivuu-desktop"),
         details: Some(|| {
             t(
-                "Runs compute-intensive image, Tesseract OCR, zbarimg, and scroll-stitching tasks out-of-process without initializing GTK.",
+                "Runs OCR document recognition and zbarimg barcode decoding out-of-process without initializing GTK.",
             )
         }),
         options: &[],

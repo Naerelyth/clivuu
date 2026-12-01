@@ -170,9 +170,6 @@ impl PinStore {
             restored,
         ))
     }
-    pub fn directory(&self) -> &Path {
-        &self.directory.path
-    }
     pub fn image(&self, id: u64) -> Result<(u64, Arc<RgbaImage>)> {
         let (revision, name) = self
             .entries

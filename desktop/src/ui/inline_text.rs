@@ -136,14 +136,6 @@ impl InlineText {
             origin: Cell::new([0., 0.]),
         }));
         let weak = Rc::downgrade(&this.0);
-        scene.connect_text_focus(move || {
-            if let Some(inner) = weak.upgrade()
-                && inner.active.get()
-            {
-                inner.view.grab_focus();
-            }
-        });
-        let weak = Rc::downgrade(&this.0);
         let hook = scene.controller().before_dispatch(move |_| {
             if let Some(inner) = weak.upgrade() {
                 Self(inner).flush();

@@ -29,7 +29,7 @@ sudo apt install build-essential pkg-config cmake \
 - PipeWire, `xdg-desktop-portal` plus compositor portal backend, `gtk4-layer-shell`, and XWayland (used for GNOME overlay/pin surfaces)
 - GStreamer runtime plugins providing `pipewiresrc`, `appsink`/`appsrc`, `vp9enc`, `vp9dec`, `matroskamux`, `matroskademux`, `flacenc`, `flacparse`, `flacdec`, `pulsesrc` (`gstreamer1.0-pulseaudio`), `audiomixer`, and `scaletempo`
 - `ffmpeg` and `ffprobe` (`ffmpeg-free` or RPM Fusion `ffmpeg` on Fedora) for WebM/MP4/GIF export transcoding
-- Optional utilities: `libonnxruntime` C API v17+ + `curl` (local `PP-OCRv5` OCR downloads/inference), `libtesseract5` (`tesseract-libs` on Fedora) + language traineddata (System Tesseract OCR), and `lp` (`cups-client`, CUPS printing); QR/barcode decoding is built in via `rxing`
+- Optional utilities: `libonnxruntime` C API v17+ + `curl` (local `PP-OCRv5` OCR downloads/inference), `libtesseract5` (`tesseract-libs` on Fedora) + language traineddata (System Tesseract OCR), `zbarimg` (`zbar-tools` on Debian/Ubuntu, `zbar` on Fedora, QR/barcode decoding), and `lp` (`cups-client`, CUPS printing)
 
 ## Compiling & Local Installation
 

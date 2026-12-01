@@ -156,15 +156,13 @@ impl Drop for CursorThemeWatch {
     }
 }
 
-fn frame_interval_us(_display: &gdk::Display) -> i32 {
-    // Override-redirect X11/XWayland surfaces receive no WM frame phase, while
-    // GTK4's Vulkan/GL backends present with MAILBOX/swap-interval-0 semantics.
-    // A sub-millisecond interval (500 us -> 0 ms GdkFrameClockIdle timer delay)
-    // still drains and coalesces each pending X11 MotionNotify batch at event
-    // priority before painting immediately for the very next hardware vblank,
-    // without queuing idle timers when no redraw is requested.
-    500
-}
+// Override-redirect X11/XWayland surfaces receive no WM frame phase, while
+// GTK4's Vulkan/GL backends present with MAILBOX/swap-interval-0 semantics.
+// A sub-millisecond interval (500 us -> 0 ms GdkFrameClockIdle timer delay)
+// still drains and coalesces each pending X11 MotionNotify batch at event
+// priority before painting immediately for the very next hardware vblank,
+// without queuing idle timers when no redraw is requested.
+const FRAME_INTERVAL_US: i32 = 500;
 
 pub(super) struct Backend {
     _library: Library,
@@ -274,8 +272,7 @@ impl Backend {
             return;
         };
         let xid = unsafe { (self.xid)(surface.to_glib_none().0) };
-        let interval = frame_interval_us(&gtk::prelude::WidgetExt::display(window));
-        let _ = clivuu_x11::send_frame_timings(xid, interval);
+        let _ = clivuu_x11::send_frame_timings(xid, FRAME_INTERVAL_US);
     }
     fn focus_capture(&self, window: &gtk::Window) -> Result<(), String> {
         let surface = window

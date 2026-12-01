@@ -243,7 +243,6 @@ mod imp {
         pub sequence_cursor:
             RefCell<Option<(clivuu_core::annotation::Style, gtk::gsk::RenderNode)>>,
         pub changed: RefCell<Vec<Changed>>,
-        pub text_focus: RefCell<Vec<Rc<dyn Fn()>>>,
         pub pressed: Cell<bool>,
         pub held_shifts: Cell<u8>,
         pub wheel_accum: Cell<f64>,
@@ -576,15 +575,6 @@ impl Scene {
     }
     pub fn connect_changed(&self, changed: impl Fn(Effect) + 'static) {
         self.imp().changed.borrow_mut().push(Rc::new(changed));
-    }
-    pub fn connect_text_focus(&self, callback: impl Fn() + 'static) {
-        self.imp().text_focus.borrow_mut().push(Rc::new(callback));
-    }
-    pub fn focus_text_input(&self) {
-        let callbacks: Vec<_> = self.imp().text_focus.borrow().iter().cloned().collect();
-        for f in callbacks {
-            f();
-        }
     }
     fn point(&self, x: f64, y: f64) -> [f64; 2] {
         let m = self.controller().borrow().mapping();

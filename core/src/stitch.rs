@@ -1,7 +1,7 @@
 mod layered;
 
 use crate::i18n::t;
-use crate::image_ops::{MAX_PIXELS, Result, load, save};
+use crate::image_ops::Result;
 use image::RgbaImage;
 use layered::match_layered_displacement;
 use serde::Serialize;
@@ -963,96 +963,6 @@ fn candidate_score(
     })
 }
 
-pub fn stitch(paths: &[String], destination: &str) -> Result<serde_json::Value> {
-    if paths.is_empty() || paths.len() > 200 {
-        return Err(t("Scrolling capture requires 1 to 200 frames").into());
-    }
-    let first = load(&paths[0])?;
-    let mut previous = Profile::new(first.clone());
-    let mut header = 0;
-    let mut footer = 0;
-    let mut segments = Vec::new();
-    for path in &paths[1..] {
-        let current = Profile::new(load(path)?);
-        let result = find_match(&previous, &current)?;
-        if result.shift == 0 {
-            continue;
-        }
-        // Retain the smallest observed stable strips. A blank paragraph that
-        // happens to match at the viewport edge must not eat later content.
-        if segments.is_empty() {
-            header = result.header;
-            footer = result.footer;
-        } else {
-            header = header.min(result.header);
-            footer = footer.min(result.footer);
-        }
-        segments.push((path, result.shift));
-        previous = current;
-    }
-    let (width, original_height) = first.dimensions();
-    let height = segments
-        .iter()
-        .try_fold(original_height, |h, (_, s)| h.checked_add(*s))
-        .ok_or(t("Scrolling image dimensions overflow"))?;
-    if u64::from(width) * u64::from(height) > MAX_PIXELS || height > 65535 {
-        return Err(t(
-            "The scrolling image exceeds 48 megapixels or the height limit; capture it in sections",
-        )
-        .into());
-    }
-    let mut output = RgbaImage::new(width, height);
-    if segments.is_empty() {
-        copy_rows(&first, 0, original_height, &mut output, 0);
-    } else {
-        let mut offsets = Vec::with_capacity(segments.len() + 1);
-        offsets.push(0u32);
-        for &(_, shift) in &segments {
-            offsets.push(offsets.last().unwrap() + shift);
-        }
-        let cuts: Vec<_> = segments
-            .iter()
-            .enumerate()
-            .map(|(idx, &(_, shift))| {
-                offsets[idx] + (shift + header + original_height - footer) / 2
-            })
-            .collect();
-        copy_rows(&first, 0, cuts[0], &mut output, 0);
-        for idx in 1..segments.len() {
-            let frame = load(segments[idx - 1].0)?;
-            if frame.dimensions() != (width, original_height) {
-                return Err(t("Capture dimensions changed; select the region again").into());
-            }
-            let start = cuts[idx - 1];
-            let end = cuts[idx];
-            copy_rows(
-                &frame,
-                start - offsets[idx],
-                end - start,
-                &mut output,
-                start,
-            );
-        }
-        let last_idx = segments.len();
-        let last_start = *cuts.last().unwrap();
-        copy_rows(
-            &previous.image,
-            last_start - offsets[last_idx],
-            height - last_start,
-            &mut output,
-            last_start,
-        );
-    }
-    save(&output, destination)?;
-    Ok(serde_json::json!({"width": width, "height": height, "frames": segments.len()+1}))
-}
-
-fn copy_rows(source: &RgbaImage, y: u32, count: u32, output: &mut RgbaImage, target_y: u32) {
-    let stride = source.width() as usize * 4;
-    output.as_mut()[target_y as usize * stride..(target_y + count) as usize * stride]
-        .copy_from_slice(&source.as_raw()[y as usize * stride..(y + count) as usize * stride]);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1373,48 +1283,6 @@ mod tests {
             let (fwd, dir) = displacement(&a, &b, None).unwrap();
             assert_eq!((fwd.shift, dir), (step, 1));
             assert_eq!(displacement(&b, &a, None).unwrap().1, -1);
-        }
-    }
-
-    #[test]
-    fn cli_stitch_uses_interior_seams_so_floating_bars_do_not_repeat() {
-        let dir = std::env::temp_dir().join(format!("clivuu-cli-stitch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let pill = [220u8, 45, 165, 255];
-        let badge = [35u8, 225, 190, 255];
-        let render = |offset: u32| {
-            RgbaImage::from_fn(256, 240, |x, y| {
-                if (6..20).contains(&y) && (224..248).contains(&x) {
-                    return image::Rgba(badge);
-                }
-                // Floating bottom composer bar with scrolling body rows still visible below it.
-                if (192..216).contains(&y) && (40..216).contains(&x) {
-                    return image::Rgba(pill);
-                }
-                let row = y + offset;
-                let v = (x.wrapping_mul(1973) ^ row.wrapping_mul(9277)).wrapping_mul(26699);
-                image::Rgba([(v >> 16) as u8, (v >> 8) as u8, v as u8, 255])
-            })
-        };
-        let mut paths = Vec::new();
-        for (i, off) in [0u32, 60, 120, 180].into_iter().enumerate() {
-            let p = dir.join(format!("f{i}.png"));
-            save(&render(off), p.to_str().unwrap()).unwrap();
-            paths.push(p.to_string_lossy().into_owned());
-        }
-        let out_path = dir.join("stitched.png");
-        let meta = stitch(&paths, out_path.to_str().unwrap()).unwrap();
-        assert_eq!(meta["height"], 420);
-        let stitched = load(out_path.to_str().unwrap()).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        for interior_y in [200u32, 260, 320] {
-            assert_ne!(stitched.get_pixel(128, interior_y).0, pill);
-        }
-        assert_eq!(stitched.get_pixel(128, 380).0, pill);
-        assert_eq!(stitched.get_pixel(236, 12).0, badge);
-        for interior_y in [72u32, 132, 192] {
-            assert_ne!(stitched.get_pixel(236, interior_y).0, badge);
         }
     }
 

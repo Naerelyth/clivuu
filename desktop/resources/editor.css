@@ -27,11 +27,11 @@
         .clivuu-inline-popover button:not(.clivuu-color-action):not(.clivuu-confirm-button):not(.clivuu-audio-mute):not(.suggested-action):checked:hover,
         .clivuu-inline-popover button:not(.clivuu-color-action):not(.clivuu-confirm-button):not(.clivuu-audio-mute):not(.suggested-action).selected:hover { background:@clivuu_itemSelectedHover; }
         .clivuu-inline-popover button:not(.clivuu-color-action):not(.clivuu-confirm-button):not(.clivuu-audio-mute).suggested-action { background:@clivuu_selected;color:@clivuu_selectedInk; }
-        .clivuu-inline-popover entry, .clivuu-inline-popover spinbutton, .clivuu-inline-popover dropdown > button { background:@clivuu_field;color:@clivuu_ink;border:1px solid @clivuu_border;border-radius:4px;box-shadow:none;min-height:24px; }
+        .clivuu-inline-popover entry, .clivuu-inline-popover spinbutton { background:@clivuu_field;color:@clivuu_ink;border:1px solid @clivuu_border;border-radius:4px;box-shadow:none;min-height:24px; }
         .clivuu-inline-popover entry:focus-within, .clivuu-inline-popover spinbutton:focus-within { border-color:@clivuu_selected; }
         .clivuu-inline-popover spinbutton text { color:@clivuu_ink;background:transparent;padding:0 4px; }
         .clivuu-inline-popover spinbutton button { min-width:14px;padding:0 3px; }
-        .clivuu-inline-popover listview, .clivuu-inline-popover list { background:transparent;color:@clivuu_ink; }
+        .clivuu-inline-popover list { background:transparent;color:@clivuu_ink; }
         .clivuu-inline-popover row { color:@clivuu_ink;padding:0 7px;min-height:22px;border-radius:5px;outline:none;transition:background-color 90ms ease-out; }
         .clivuu-inline-popover row:hover { background:@clivuu_itemHover; }
         .clivuu-inline-popover row:selected { background:@clivuu_itemSelected;color:@clivuu_ink;font-weight:560; }

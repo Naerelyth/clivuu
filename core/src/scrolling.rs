@@ -189,9 +189,6 @@ impl Document {
             auto_crop_anchor: 0,
         }
     }
-    pub fn axis(&self) -> Axis {
-        self.axis
-    }
     pub fn cursor_offset(&self) -> i64 {
         self.position
     }

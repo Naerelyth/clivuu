@@ -29,7 +29,7 @@ sudo apt install build-essential pkg-config cmake \
 - PipeWire、桌面对应的 `xdg-desktop-portal` 后端、`gtk4-layer-shell` 以及 XWayland（GNOME 下遮罩与贴图使用）
 - GStreamer 插件元件：`pipewiresrc`、`appsink`/`appsrc`、`vp9enc`、`vp9dec`、`matroskamux`、`matroskademux`、`flacenc`、`flacparse`、`flacdec`、`pulsesrc`（`gstreamer1.0-pulseaudio`）、`audiomixer` 与 `scaletempo`
 - `ffmpeg` 与 `ffprobe`（Fedora 可装 `ffmpeg-free` 或 RPM Fusion 的 `ffmpeg`），供 WebM / MP4 / GIF 导出与音频检测使用
-- 可选扩展：`libonnxruntime` C API v17+ 与 `curl`（用于本地 `PP-OCRv5` 模型下载与推理）、`libtesseract5`（Fedora 为 `tesseract-libs`）动态库及 traineddata 语言包（系统 Tesseract OCR）以及 `lp`（`cups-client`，CUPS 打印）；条码/二维码解码由内置 `rxing` 实现
+- 可选扩展：`libonnxruntime` C API v17+ 与 `curl`（用于本地 `PP-OCRv5` 模型下载与推理）、`libtesseract5`（Fedora 为 `tesseract-libs`）动态库及 traineddata 语言包（系统 Tesseract OCR）、`zbarimg`（Debian/Ubuntu 为 `zbar-tools`，Fedora 为 `zbar`，用于条码/二维码解码）以及 `lp`（`cups-client`，CUPS 打印）
 
 ## 编译与本地安装
 

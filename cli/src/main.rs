@@ -7,9 +7,9 @@ use crate::completions::Shell;
 use crate::help::HelpTarget;
 use crate::spec::{CommandSpec, ConflictGroup, DispatchKind, OptionKind, OptionSpec};
 use clivuu_core::i18n::{t, tf};
-use clivuu_core::{Result, image_ops, ocr, protocol, stitch};
+use clivuu_core::{Result, image_ops, ocr, protocol};
 use serde_json::{Value, json};
-use std::{env, fs, path::PathBuf, process::Command};
+use std::{env, fs, io::Write as _, path::PathBuf, process::Command};
 
 #[derive(Debug)]
 enum Action {
@@ -329,54 +329,14 @@ fn worker(args: &[String]) -> Result<()> {
     let operation = args.first().ok_or(t("Missing worker operation"))?.as_str();
     let values = &args[1..];
     let required = match operation {
-        "pin" | "match" | "stitch" => 2,
-        "ocr" => 2,
         "ocr-document" => 0,
         "barcode" => 1,
-        "normalize" => 2,
-        "crop" | "compose" | "transform" => 3,
-        "composite-cursor" => 4,
         _ => return Err(t("Unknown worker operation").into()),
     };
     if values.len() != required {
         return Err(t("Incorrect number of worker arguments").into());
     }
     match operation {
-        "pin" => println!("{}", image_ops::prepare_pin(&values[0], &values[1])?),
-        "normalize" => image_ops::save(&image_ops::load(&values[0])?, &values[1])?,
-        "crop" => image_ops::crop(&values[0], &values[1], serde_json::from_str(&values[2])?)?,
-        "composite-cursor" => image_ops::composite_cursor(
-            &values[0],
-            &values[1],
-            &values[2],
-            serde_json::from_str(&values[3])?,
-        )?,
-        "transform" => image_ops::transform(&values[0], &values[1], &values[2])?,
-        "compose" => {
-            let frames: Vec<clivuu_core::compose::Frame> =
-                serde_json::from_slice(&fs::read(&values[0])?)?;
-            println!(
-                "{}",
-                clivuu_core::compose::compose(
-                    &frames,
-                    serde_json::from_str(&values[2])?,
-                    &values[1]
-                )?
-            );
-        }
-        "match" => {
-            let previous = stitch::Profile::new(image_ops::load(&values[0])?);
-            let current = stitch::Profile::new(image_ops::load(&values[1])?);
-            println!(
-                "{}",
-                serde_json::to_string(&stitch::find_match(&previous, &current)?)?
-            );
-        }
-        "stitch" => {
-            let paths: Vec<String> = serde_json::from_slice(&fs::read(&values[0])?)?;
-            println!("{}", stitch::stitch(&paths, &values[1])?);
-        }
-        "ocr" => print!("{}", ocr::recognize(&values[0], &values[1])?),
         "ocr-document" => ocr::worker::serve_stdio()?,
         "barcode" => {
             image_ops::load(&values[0])?;
@@ -441,13 +401,55 @@ fn config(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn validate_portal_destination(request: &Value) -> Result<&str> {
+    use clivuu_core::image::export;
+    let destination = request["output"]
+        .as_str()
+        .ok_or(t("Portal capture requires -o FILE.png"))?;
+    if [
+        "pin",
+        "clipboard",
+        "quick-save",
+        "file-dialog",
+        "ocr_clipboard",
+        "printer",
+        "barcode",
+        "success",
+        "silent",
+        "no-auto-save",
+    ]
+    .contains(&destination)
+    {
+        return Err(t("Choose a PNG or JPEG file name").into());
+    }
+    let path = std::path::Path::new(destination);
+    export::Format::from_path(path)?;
+    if path.symlink_metadata().is_ok() {
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, destination).into());
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && !parent.is_dir()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            parent.display().to_string(),
+        )
+        .into());
+    }
+    Ok(destination)
+}
+
 fn portal(request: &Value) -> Result<()> {
+    use clivuu_core::image::export::{self, Source};
     use std::{
         collections::HashMap,
         sync::mpsc,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value as ZValue};
+    let destination = validate_portal_destination(request)?;
+    let path = std::path::Path::new(destination);
+    let quality = clivuu_core::config::image_quality(&clivuu_core::config::read()?);
     let connection = zbus::blocking::Connection::session()?;
     let token = format!(
         "clivuu_{}_{}",
@@ -460,11 +462,11 @@ fn portal(request: &Value) -> Result<()> {
         .as_str()
         .trim_start_matches(':')
         .replace('.', "_");
-    let path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
+    let request_path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
     let response = zbus::blocking::Proxy::new(
         &connection,
         "org.freedesktop.portal.Desktop",
-        path.as_str(),
+        request_path.as_str(),
         "org.freedesktop.portal.Request",
     )?;
     let signals = response.receive_signal("Response")?;
@@ -500,36 +502,41 @@ fn portal(request: &Value) -> Result<()> {
         .ok_or(t("The system returned no image"))?;
     // GIO resolves escaped file URIs without string slicing or shell expansion.
     let uri = <&str>::try_from(uri)?;
-    let destination = request["output"]
-        .as_str()
-        .ok_or(t("Portal capture requires -o FILE.png"))?;
-    if ["pin", "clipboard", "quick-save"].contains(&destination) {
-        return Err(t("Choose a PNG or JPEG file name").into());
-    }
     let result = Command::new("gio").args(["cat", uri]).output()?;
     if !result.status.success() {
         return Err(t("Failed to save the system screenshot").into());
     }
-    use clivuu_core::image::export::{self, Source};
-    let path = std::path::Path::new(destination);
-    export::Format::from_path(path)?;
-    let quality = clivuu_core::config::image_quality(&clivuu_core::config::read()?);
-    // Preserve gio copy's no-overwrite policy for explicit CLI destinations.
-    let mut output = fs::File::create_new(path)?;
-    export::write(Source::Png(&result.stdout), path, quality, &mut output)?;
+    // Preserve gio copy's no-overwrite policy for explicit CLI destinations and
+    // avoid leaving partial output behind if encoding or flushing fails.
+    let mut output = std::io::BufWriter::new(fs::File::create_new(path)?);
+    if let Err(error) = export::write(Source::Png(&result.stdout), path, quality, &mut output)
+        .and_then(|()| Ok(output.flush()?))
+    {
+        drop(output);
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
     println!("{}", json!({"path":destination}));
     Ok(())
 }
 
 fn main() {
-    let preference = clivuu_core::config::read().ok().and_then(|values| {
-        values
-            .get("language")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    });
-    clivuu_core::i18n::initialize(preference.as_deref());
     let args: Vec<String> = env::args().skip(1).collect();
+    let skip_config = env::var_os("CLIVUU_LANGUAGE").is_some()
+        || matches!(args.first().map(String::as_str), Some("--version" | "-V"))
+        || (args.first().map(String::as_str) == Some("worker")
+            && args.get(1).map(String::as_str) == Some("ocr-document"));
+    let preference = if skip_config {
+        None
+    } else {
+        clivuu_core::config::read().ok().and_then(|values| {
+            values
+                .get("language")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+    };
+    clivuu_core::i18n::initialize(preference.as_deref());
     let result = (|| -> Result<()> {
         match resolve(&args)? {
             Action::Help(target) => println!("{}", help::render(target)),
@@ -737,11 +744,35 @@ mod tests {
             Action::Help(HelpTarget::Command(c)) if c.name == "worker"
         ));
         assert!(matches!(
-            resolve(&args(&["worker", "pin", "a", "b"])).unwrap(),
+            resolve(&args(&["worker", "barcode", "a.png"])).unwrap(),
+            Action::Worker(_)
+        ));
+        assert!(matches!(
+            resolve(&args(&["worker", "ocr-document"])).unwrap(),
             Action::Worker(_)
         ));
         assert!(matches!(resolve(&args(&["docs"])).unwrap(), Action::Docs));
         assert!(resolve(&args(&["docs", "--full"])).is_err());
+    }
+
+    #[test]
+    fn portal_destination_is_validated_before_capture() {
+        let dir = env::temp_dir().join(format!("clivuu-portal-val-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("taken.png");
+        fs::write(&existing, b"x").unwrap();
+        let fresh = dir.join("fresh.png");
+        assert!(validate_portal_destination(&json!({ "output": "clipboard" })).is_err());
+        assert!(validate_portal_destination(&json!({ "output": dir.join("bad.gif") })).is_err());
+        assert!(validate_portal_destination(&json!({ "output": existing })).is_err());
+        assert!(
+            validate_portal_destination(&json!({ "output": dir.join("missing/out.png") })).is_err()
+        );
+        assert_eq!(
+            validate_portal_destination(&json!({ "output": fresh })).unwrap(),
+            fresh.to_str().unwrap()
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

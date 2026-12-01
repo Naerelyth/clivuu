@@ -161,6 +161,10 @@ pub fn recognize_blocking(
 
     crate::infrastructure::process::strip_layer_shell_from_command(&mut command);
     command
+        .env(
+            "CLIVUU_LANGUAGE",
+            clivuu_core::i18n::current_language().id(),
+        )
         .stdin(Stdio::from(input))
         .stdout(Stdio::from(out_child))
         .stderr(Stdio::null());
