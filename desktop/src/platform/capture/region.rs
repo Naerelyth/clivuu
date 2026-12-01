@@ -3,9 +3,12 @@ use super::{
     frames::Frames,
     session::{Session, Stream},
 };
-use crate::infrastructure::tasks::{TaskError, TaskPool};
+use crate::infrastructure::{
+    cancellation::Scope,
+    tasks::{TaskError, TaskPool},
+};
 use clivuu_core::{annotation::Bounds, i18n::t, image::RgbaImage};
-use gtk::gio;
+use gtk::{gio, gio::prelude::*};
 use std::{
     rc::Rc,
     sync::{Arc, Mutex},
@@ -58,6 +61,12 @@ impl RegionSource {
     pub fn notifier(&self) -> async_channel::Receiver<()> {
         self.frames.notifier()
     }
+    fn frame_cancel(&self, cancel: &gio::Cancellable) -> (Scope, Option<gio::CancelledHandlerId>) {
+        let scope = Scope::new(&self.session.scope.token);
+        let target = scope.token.clone();
+        let link = cancel.connect_cancelled(move |_| target.cancel());
+        (scope, link)
+    }
     /// Replace the terminal reader after hiding the HUD, keeping authorization
     /// and system sharing feedback stable. Reactivation requests a first frame;
     /// there is no old application cache or competing live consumer.
@@ -70,7 +79,11 @@ impl RegionSource {
         *self.cached_crop.lock().unwrap() = None;
         self.frames.stop(pool).await;
         let frames = Frames::open(&self.session, &self.stream, pool).await?;
-        let result = frames.frame(pool, &self.session.scope.token).await;
+        let (scope, link) = self.frame_cancel(cancel);
+        let result = frames.frame(pool, &scope.token).await;
+        if let Some(id) = link {
+            cancel.disconnect_cancelled(id);
+        }
         frames.stop(pool).await;
         self.crop(result?, rect, pool, cancel).await
     }
@@ -92,7 +105,12 @@ impl RegionSource {
         pool: &Rc<TaskPool>,
         cancel: &gio::Cancellable,
     ) -> Result<Arc<RgbaImage>, String> {
-        let pixels = self.frames.frame(pool, &self.session.scope.token).await?;
+        let (scope, link) = self.frame_cancel(cancel);
+        let pixels = self.frames.frame(pool, &scope.token).await;
+        if let Some(id) = link {
+            cancel.disconnect_cancelled(id);
+        }
+        let pixels = pixels?;
         if let Some((full, cached_rect, cropped)) = self.cached_crop.lock().unwrap().as_ref()
             && Arc::ptr_eq(&pixels, full)
             && *cached_rect == rect

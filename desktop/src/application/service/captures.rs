@@ -1,8 +1,8 @@
 //! Static screenshot acquisition, selection and output routing.
 use super::*;
 use crate::platform::{
-    capture::{cursor, screenshot::Screenshot, window},
-    surfaces::capture::{LayoutWatch, gdk_outputs},
+    capture::{desktop as desktop_capture, screenshot::Screenshot, window},
+    surfaces::capture::LayoutWatch,
 };
 use clivuu_core::capture::{Purpose, Selection};
 impl State {
@@ -93,8 +93,9 @@ impl State {
             &acquisition.token,
         )
         .await?;
-        let mut layout = Selection::new(outputs.clone(), vec![], None)
-            .ok_or_else(|| t("Invalid monitor layout"))?;
+        if Selection::new(outputs.clone(), vec![], None).is_none() {
+            return Err(t("Invalid monitor layout"));
+        }
         if matches!(mode, "window" | "active-window") {
             let result = window::capture(
                 &self.connection,
@@ -126,76 +127,33 @@ impl State {
                 .await
                 .unwrap_or_default();
         let focused = windows.iter().find(|w| w.focused).map(|w| w.rect);
-        let streamed_cursor = capture_cursor && !cursor::real_x11(display);
-        let pointer = if capture_cursor && !streamed_cursor {
-            Some(cursor::snapshot(&self.pool, &acquisition.token).await?)
-        } else {
-            None
-        };
-        let root_outputs = gdk_outputs(display);
-        let root = Selection::new(root_outputs.clone(), vec![], None)
-            .ok_or_else(|| t("Invalid monitor layout"))?
-            .limit;
-        let root_scale = root_outputs[0].scale;
-        let point = if cursor::real_x11(display)
-            && (mode == "active-screen" || request.get("size").is_some())
-        {
-            let point = if let Some(cursor) = pointer.as_ref() {
-                [cursor.x as f64, cursor.y as f64]
-            } else {
-                cursor::position(&self.pool, &acquisition.token).await?
-            };
-            Some(cursor::desktop_point(point, root, root_scale, layout.limit))
-        } else {
-            None
-        };
         let interactive_selector = mode.is_empty()
             && request.get("rect").is_none()
             && request.get("size").is_none()
             && destination != Destination::Barcode;
-        let mut without_cursor = None;
-        let result = if !streamed_cursor {
-            self.acquire_screenshot(&acquisition.token).await
-        } else {
-            crate::platform::capture::still::capture(
-                &self.connection,
-                &self.pool,
-                &outputs,
-                interactive_selector,
-                &acquisition.token,
-            )
-            .await
-            .map(|captured| {
-                outputs = captured.outputs;
-                without_cursor = captured.without_cursor;
-                // Validated by the platform assembler against actual stream pixels.
-                layout = Selection::new(outputs.clone(), vec![], None).unwrap();
-                captured.image
-            })
-        };
+        let need_pointer = mode == "active-screen" || request.get("size").is_some();
+        let acquired = desktop_capture::acquire(
+            &self.connection,
+            display,
+            &self.pool,
+            &outputs,
+            capture_cursor,
+            interactive_selector,
+            need_pointer,
+            &acquisition.token,
+            || self.acquire_screenshot(&acquisition.token),
+        )
+        .await;
         if changed.get() {
             return Err(t("The monitor layout changed during capture"));
         }
-        let image = result?;
-        let image = if let Some(pointer) = pointer {
-            if interactive_selector {
-                without_cursor = Some(image.clone());
-            }
-            cursor::composite(
-                image,
-                pointer,
-                root,
-                root_scale,
-                &self.pool,
-                &acquisition.token,
-            )
-            .await?
-        } else {
-            image
-        };
-        if changed.get() {
-            return Err(t("The monitor layout changed during capture"));
-        }
+        let acquired = acquired?;
+        outputs = acquired.outputs;
+        let layout = Selection::new(outputs.clone(), vec![], None)
+            .ok_or_else(|| t("Invalid monitor layout"))?;
+        let point = acquired.pointer;
+        let without_cursor = acquired.without_cursor;
+        let image = acquired.image;
         let mut initial = request
             .get("rect")
             .map(|v| {
@@ -492,38 +450,25 @@ async fn refresh_source(
     cancel: &gio::Cancellable,
 ) -> Result<capture::RefreshedSource, String> {
     let display = gdk::Display::default().ok_or_else(|| t("The desktop service is unavailable"))?;
-    if capture_cursor && !cursor::real_x11(&display) {
-        return crate::platform::capture::still::capture(connection, pool, outputs, true, cancel)
-            .await
-            .map(|s| capture::RefreshedSource {
-                image: s.image,
-                without_cursor: s.without_cursor,
-            });
-    }
-    let pointer = if capture_cursor {
-        Some(cursor::snapshot(pool, cancel).await?)
-    } else {
-        None
-    };
-    let image = Screenshot::connect(cancel)
-        .await?
-        .capture(pool, cancel)
-        .await?;
-    if let Some(pointer) = pointer {
-        let outputs = gdk_outputs(&display);
-        let root = Selection::new(outputs.clone(), vec![], None)
-            .ok_or_else(|| t("Invalid monitor layout"))?
-            .limit;
-        let clean = image.clone();
-        let image = cursor::composite(image, pointer, root, outputs[0].scale, pool, cancel).await?;
-        Ok(capture::RefreshedSource {
-            image,
-            without_cursor: Some(clean),
-        })
-    } else {
-        Ok(capture::RefreshedSource {
-            image,
-            without_cursor: None,
-        })
-    }
+    let acquired = desktop_capture::acquire(
+        connection,
+        &display,
+        pool,
+        outputs,
+        capture_cursor,
+        true,
+        false,
+        cancel,
+        || async {
+            Screenshot::connect(cancel)
+                .await?
+                .capture(pool, cancel)
+                .await
+        },
+    )
+    .await?;
+    Ok(capture::RefreshedSource {
+        image: acquired.image,
+        without_cursor: acquired.without_cursor,
+    })
 }

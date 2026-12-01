@@ -10,8 +10,11 @@ use clivuu_core::{
     image::{RgbaImage, imageops},
     image_ops,
 };
-use gtk::{gio, prelude::CancellableExt};
-use std::{rc::Rc, sync::Arc};
+use gtk::{gio, gio::prelude::*, glib};
+use std::{future::Future, pin::Pin, rc::Rc, sync::Arc, time::Duration};
+
+const CLEAN_STREAM_GRACE: Duration = Duration::from_millis(250);
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 pub struct Captured {
     pub image: Arc<RgbaImage>,
@@ -29,63 +32,138 @@ pub async fn capture(
     let limit = Selection::new(outputs.to_vec(), vec![], None)
         .ok_or_else(|| t("Invalid monitor layout"))?
         .limit;
-    let gnome = crate::platform::env::profile().is_gnome();
-    let session = if gnome {
-        // The existing native GNOME capture API supports a virtual-desktop
-        // area, including mixed-scale monitors, and embedded cursor pixels.
-        Session::mutter_pair(connection, cancel, limit, include_clean).await?
+    if crate::platform::env::capabilities().uses_mutter_screencast {
+        capture_mutter(connection, pool, outputs, limit, include_clean, cancel).await
     } else {
-        // Other compositors retain their own source picker and authorization.
-        // This requests screen capture only, never RemoteDesktop input access.
-        Session::portal(connection, cancel, false, 1, true, true).await?
-    };
+        capture_portal(connection, pool, outputs, cancel).await
+    }
+}
+
+async fn capture_mutter(
+    connection: &gio::DBusConnection,
+    pool: &Rc<TaskPool>,
+    outputs: &[Output],
+    limit: Bounds,
+    include_clean: bool,
+    cancel: &gio::Cancellable,
+) -> Result<Captured, String> {
+    // Native GNOME capture supports one virtual-desktop area, including
+    // mixed-scale monitors and embedded cursor pixels.
+    let session = Session::mutter_pair(connection, cancel, limit, include_clean).await?;
     let mut readers = Vec::new();
     let result = async {
-        if gnome && session.streams.len() == 2 {
+        if session.streams.len() == 2 {
             let (r0, r1) = join_pair(
                 Frames::open(&session, &session.streams[0], pool),
                 Frames::open(&session, &session.streams[1], pool),
             )
             .await;
-            readers.push(r0?);
+            // Register every opened reader before `?` so `stop()` never leaks a pipeline.
             if let Ok(r1) = r1 {
                 readers.push(r1);
             }
+            let primary_reader = r0?;
+            readers.insert(0, primary_reader);
         } else {
-            for (idx, stream) in session.streams.iter().enumerate() {
-                match Frames::open(&session, stream, pool).await {
-                    Ok(reader) => readers.push(reader),
-                    Err(_) if gnome && idx > 0 => {}
-                    Err(e) => return Err(e),
-                }
-            }
+            let stream = session
+                .streams
+                .first()
+                .ok_or_else(|| t("The system returned no capture stream"))?;
+            readers.push(Frames::open(&session, stream, pool).await?);
         }
-        if gnome && readers.len() == 2 {
-            let (primary, clean) = join_pair(
-                readers[0].frame(pool, &session.scope.token),
-                readers[1].frame(pool, &session.scope.token),
-            )
-            .await;
+        let (primary, clean) = if readers.len() == 2 {
+            let clean_cancel = gio::Cancellable::new();
+            let linked = clean_cancel.clone();
+            let link_id = session
+                .scope
+                .token
+                .connect_cancelled(move |_| linked.cancel());
+            let clean_fut = readers[1].frame(pool, &clean_cancel);
+            let primary_fut = readers[0].frame(pool, &session.scope.token);
+            let (primary, clean) =
+                join_primary_with_grace(primary_fut, clean_fut, &clean_cancel, CLEAN_STREAM_GRACE)
+                    .await;
+            if let Some(id) = link_id {
+                session.scope.token.disconnect_cancelled(id);
+            }
             let primary = primary?;
             let clean = clean
                 .ok()
                 .filter(|c| c.dimensions() == primary.dimensions());
-            let task = pool
-                .submit(move |token| {
-                    token.check()?;
-                    let mut out = compose(vec![(limit, primary)])?;
-                    out.without_cursor = clean;
-                    Ok(out)
-                })
-                .map_err(|e| e.to_string())?;
-            return gio::CancellableFuture::new(task.result(), cancel.clone())
-                .await
-                .map_err(|_| t("Operation cancelled"))?
-                .map_err(|e| e.to_string());
+            (primary, clean)
+        } else {
+            let primary = readers[0].frame(pool, &session.scope.token).await?;
+            (primary, None)
+        };
+        let task = pool
+            .submit(move |token| {
+                token.check()?;
+                let mut out = compose(vec![(limit, primary)])?;
+                out.without_cursor = clean;
+                Ok(out)
+            })
+            .map_err(|e| e.to_string())?;
+        gio::CancellableFuture::new(task.result(), cancel.clone())
+            .await
+            .map_err(|_| t("Operation cancelled"))?
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    for reader in readers {
+        reader.stop(pool).await;
+    }
+    session.close().await;
+    if cancel.is_cancelled() {
+        return Err(t("Operation cancelled"));
+    }
+    result.map(|mut captured| {
+        // One GNOME RecordArea stream covers the virtual desktop; retain its
+        // individual monitors for selection/Tab cycling and mixed-DPI hints.
+        captured.outputs = outputs.to_vec();
+        captured
+    })
+}
+
+async fn capture_portal(
+    connection: &gio::DBusConnection,
+    pool: &Rc<TaskPool>,
+    outputs: &[Output],
+    cancel: &gio::Cancellable,
+) -> Result<Captured, String> {
+    // Other compositors retain their own source picker and authorization.
+    // This requests screen capture only, never RemoteDesktop input access.
+    let session = Session::portal(connection, cancel, false, 1, true, true).await?;
+    let mut readers = Vec::new();
+    let result = async {
+        let open_futs: Vec<BoxFuture<'_, Result<Arc<Frames>, String>>> = session
+            .streams
+            .iter()
+            .map(|stream| -> BoxFuture<'_, Result<Arc<Frames>, String>> {
+                Box::pin(Frames::open(&session, stream, pool))
+            })
+            .collect();
+        let opened = join_all(open_futs).await;
+        let mut first_error = None;
+        for item in opened {
+            match item {
+                Ok(reader) => readers.push(reader),
+                Err(err) if first_error.is_none() => first_error = Some(err),
+                Err(_) => {}
+            }
         }
-        let mut tiles = Vec::new();
-        for (stream, reader) in session.streams.iter().zip(&readers) {
-            let image = reader.frame(pool, &session.scope.token).await?;
+        if let Some(err) = first_error {
+            return Err(err);
+        }
+        let read_futs: Vec<BoxFuture<'_, Result<Arc<RgbaImage>, String>>> = readers
+            .iter()
+            .map(|reader| -> BoxFuture<'_, Result<Arc<RgbaImage>, String>> {
+                Box::pin(reader.frame(pool, &session.scope.token))
+            })
+            .collect();
+        let frames = join_all(read_futs).await;
+        let mut tiles = Vec::with_capacity(frames.len());
+        for (stream, frame) in session.streams.iter().zip(frames) {
+            let image = frame?;
             // Position/size are compositor logical coordinates, not GTK or
             // XWayland root coordinates. Never guess an unidentified monitor.
             let rect = stream
@@ -106,8 +184,6 @@ pub async fn capture(
             .map_err(|e| e.to_string())
     }
     .await;
-    // Close both the PipeWire readers and their owned session on success,
-    // cancellation and read/assembly errors, before opening our selector.
     for reader in readers {
         reader.stop(pool).await;
     }
@@ -115,20 +191,10 @@ pub async fn capture(
     if cancel.is_cancelled() {
         return Err(t("Operation cancelled"));
     }
-    result.map(|mut captured| {
-        // One GNOME RecordArea stream covers the virtual desktop; retain its
-        // individual monitors for selection/Tab cycling and mixed-DPI hints.
-        if gnome {
-            captured.outputs = outputs.to_vec();
-        }
-        captured
-    })
+    result
 }
 
-async fn join_pair<A, B>(
-    a: impl std::future::Future<Output = A>,
-    b: impl std::future::Future<Output = B>,
-) -> (A, B) {
+async fn join_pair<A, B>(a: impl Future<Output = A>, b: impl Future<Output = B>) -> (A, B) {
     let mut a = std::pin::pin!(a);
     let mut b = std::pin::pin!(b);
     let (mut oa, mut ob) = (None, None);
@@ -145,6 +211,73 @@ async fn join_pair<A, B>(
         }
         if oa.is_some() && ob.is_some() {
             std::task::Poll::Ready((oa.take().unwrap(), ob.take().unwrap()))
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
+async fn join_primary_with_grace<A, B>(
+    primary: impl Future<Output = A>,
+    optional: impl Future<Output = B>,
+    optional_cancel: &gio::Cancellable,
+    grace: Duration,
+) -> (A, B) {
+    let mut primary = std::pin::pin!(primary);
+    let mut optional = std::pin::pin!(optional);
+    let mut primary_out = None;
+    let mut optional_out = None;
+    let mut grace_timer: Option<Pin<Box<dyn Future<Output = ()>>>> = None;
+    std::future::poll_fn(|cx| {
+        if primary_out.is_none()
+            && let std::task::Poll::Ready(v) = primary.as_mut().poll(cx)
+        {
+            primary_out = Some(v);
+            if optional_out.is_none() {
+                grace_timer = Some(Box::pin(glib::timeout_future(grace)));
+            }
+        }
+        if optional_out.is_none()
+            && let std::task::Poll::Ready(v) = optional.as_mut().poll(cx)
+        {
+            optional_out = Some(v);
+        }
+        if primary_out.is_some()
+            && optional_out.is_none()
+            && let Some(timer) = grace_timer.as_mut()
+            && timer.as_mut().poll(cx).is_ready()
+        {
+            grace_timer = None;
+            optional_cancel.cancel();
+            if let std::task::Poll::Ready(v) = optional.as_mut().poll(cx) {
+                optional_out = Some(v);
+            }
+        }
+        if primary_out.is_some() && optional_out.is_some() {
+            std::task::Poll::Ready((primary_out.take().unwrap(), optional_out.take().unwrap()))
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
+async fn join_all<'a, T>(mut futs: Vec<BoxFuture<'a, T>>) -> Vec<T> {
+    let mut results: Vec<Option<T>> = (0..futs.len()).map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut all_ready = true;
+        for (slot, fut) in results.iter_mut().zip(futs.iter_mut()) {
+            if slot.is_none() {
+                if let std::task::Poll::Ready(v) = fut.as_mut().poll(cx) {
+                    *slot = Some(v);
+                } else {
+                    all_ready = false;
+                }
+            }
+        }
+        if all_ready {
+            std::task::Poll::Ready(results.iter_mut().map(|s| s.take().unwrap()).collect())
         } else {
             std::task::Poll::Pending
         }

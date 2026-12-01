@@ -279,26 +279,21 @@ impl State {
         if operation.is_cancelled() {
             return Ok(json!({"cancelled": true}));
         }
-        // Detect capture capability independently from the GTK display backend.
-        let mutter = super::super::scrolling::has_mutter(&self.connection).await;
-        let session = if mutter {
-            Session::mutter(&self.connection, &scope.token, rect, setup.options.cursor)
-                .await
-                .map(Some)
-        } else {
-            Session::monitor(&self.connection, &scope.token, setup.options.cursor).await
-        };
+        // Platform capture selects Mutter vs XDG Portal independently from GTK display.
+        let session = Session::open_recording_region(
+            &self.connection,
+            &display,
+            rect,
+            setup.options.cursor,
+            &scope.token,
+        )
+        .await;
         if operation.is_cancelled() {
             return Ok(json!({"cancelled":true}));
         }
         let Some(mut session) = session? else {
             return Ok(json!({"cancelled":true}));
         };
-        if !mutter {
-            session.fallback_single_monitor(&crate::platform::surfaces::capture::gdk_outputs(
-                &display,
-            ));
-        }
         session.retain_scope(scope);
         let Some(path) = self
             .recording

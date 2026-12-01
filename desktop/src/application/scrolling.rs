@@ -175,16 +175,8 @@ async fn open(
     rect: Bounds,
     outputs: &[clivuu_core::capture::Output],
     cancel: &gio::Cancellable,
-    pointer: bool,
 ) -> Result<RegionSource, String> {
-    let mut session = if pointer {
-        Session::automatic(connection, cancel).await?
-    } else if has_mutter(connection).await {
-        Session::mutter(connection, cancel, rect, false).await?
-    } else {
-        Session::portal(connection, cancel, false, 1, false, false).await?
-    };
-    session.fallback_single_monitor(outputs);
+    let session = Session::open_scroll_region(connection, outputs, rect, cancel).await?;
     RegionSource::open(session, rect, pool).await
 }
 async fn close(source: &mut Option<RegionSource>, pool: &Rc<TaskPool>) {
@@ -220,11 +212,7 @@ pub async fn run(
     let token = &scope.token;
     let mut rect = initial;
     let mut document_rect = initial;
-    let fallback_outputs = if crate::platform::env::capabilities().uses_mutter_screencast {
-        Vec::new()
-    } else {
-        crate::platform::surfaces::capture::gdk_outputs(display)
-    };
+    let fallback_outputs = crate::platform::surfaces::capture::gdk_outputs(display);
     let mut axis = Axis::Vertical;
     let mut auto_crop = initial_auto_crop;
     let mut initial_doc = Document::new(axis, max_frames);
@@ -284,7 +272,7 @@ pub async fn run(
         // Session creation must receive its owned D-Bus path even when
         // cancellation races the reply, so its own cancellation cleanup
         // can Stop the server-side session. Never drop this open future.
-        source = Some(open(connection, &pool, rect, &fallback_outputs, token, false).await?);
+        source = Some(open(connection, &pool, rect, &fallback_outputs, token).await?);
         gio::CancellableFuture::new(
             async {
                 let pixels = source
@@ -563,8 +551,7 @@ pub async fn run(
                         if source.is_none() {
                             cancellable_ui(controls.present_changes(), token).await?;
                             source = Some(
-                                open(connection, &pool, rect, &fallback_outputs, token, false)
-                                    .await?,
+                                open(connection, &pool, rect, &fallback_outputs, token).await?,
                             );
                             if progress.frames == 0 {
                                 document_rect = rect;
@@ -641,8 +628,7 @@ pub async fn run(
                         } else {
                             close(&mut source, &pool).await;
                             let reader =
-                                open(connection, &pool, rect, &fallback_outputs, token, false)
-                                    .await?;
+                                open(connection, &pool, rect, &fallback_outputs, token).await?;
                             if token.is_cancelled() {
                                 reader.close(&pool).await;
                                 return Err(t("Operation cancelled"));
@@ -906,7 +892,7 @@ pub async fn run(
                     if source.is_none() {
                         let candidate = async {
                             cancellable_ui(controls.present_changes(), token).await?;
-                            open(connection, &pool, rect, &fallback_outputs, token, false).await
+                            open(connection, &pool, rect, &fallback_outputs, token).await
                         }
                         .await;
                         match candidate {
@@ -1130,26 +1116,6 @@ pub async fn run(
     drop(controls);
     close(&mut source, &pool).await;
     result
-}
-pub async fn has_mutter(connection: &gio::DBusConnection) -> bool {
-    if !crate::platform::env::capabilities().uses_mutter_screencast {
-        return false;
-    }
-    connection
-        .call_future(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "NameHasOwner",
-            Some(&("org.gnome.Mutter.ScreenCast",).to_variant()),
-            None,
-            gio::DBusCallFlags::NONE,
-            3000,
-        )
-        .await
-        .ok()
-        .and_then(|v| v.get::<(bool,)>())
-        .is_some_and(|v| v.0)
 }
 
 #[cfg(test)]

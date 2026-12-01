@@ -45,10 +45,10 @@ mod tests {
         ));
         let (_, notify_rx) = async_channel::bounded(1);
         let frames = Arc::new(Frames {
-            lease: PipelineLease {
+            lease: Mutex::new(PipelineLease {
                 pipeline: Some(pipeline),
                 fd: None,
-            },
+            }),
             sink,
             last: Mutex::new(Some(cached.clone())),
             pointer: Mutex::new(None),
@@ -180,7 +180,7 @@ enum ReadMode {
     Pointer,
 }
 pub struct Frames {
-    lease: PipelineLease,
+    lease: Mutex<PipelineLease>,
     sink: gst_app::AppSink,
     last: Mutex<Option<Arc<RgbaImage>>>,
     pointer: Mutex<Option<[f64; 2]>>,
@@ -228,7 +228,7 @@ impl Frames {
                 pipe.set_state(gst::State::Playing)
                     .map_err(|_| TaskError::Failed(t("Cannot start the capture stream")))?;
                 Ok(Arc::new(Self {
-                    lease,
+                    lease: Mutex::new(lease),
                     sink,
                     last: Mutex::new(None),
                     pointer: Mutex::new(None),
@@ -254,13 +254,22 @@ impl Frames {
         self.notify_rx.clone()
     }
     pub async fn stop(self: &Arc<Self>, pool: &Rc<TaskPool>) {
-        let Some(pipeline) = self.lease.pipeline.as_ref().cloned() else {
-            return;
+        // Take ownership out of `PipelineLease` so `Drop` will not spawn a
+        // redundant OS thread after we stop the pipeline on the task pool.
+        let owned = {
+            let mut lease = self.lease.lock().unwrap();
+            let Some(pipeline) = lease.pipeline.take() else {
+                return;
+            };
+            Arc::new(Mutex::new(Some((pipeline, lease.fd.take()))))
         };
         loop {
-            let pipeline = pipeline.clone();
+            let slot = owned.clone();
             match pool.submit(move |_| {
-                let _ = pipeline.set_state(gst::State::Null);
+                if let Some((pipeline, fd)) = slot.lock().unwrap().take() {
+                    let _ = pipeline.set_state(gst::State::Null);
+                    drop(fd);
+                }
                 Ok(())
             }) {
                 Ok(task) => {
@@ -268,7 +277,17 @@ impl Frames {
                     return;
                 }
                 Err(TaskError::Busy) => gtk::glib::timeout_future(Duration::from_millis(20)).await,
-                Err(_) => return,
+                Err(_) => {
+                    if let Some((pipeline, fd)) = owned.lock().unwrap().take() {
+                        let _ = std::thread::Builder::new()
+                            .name("clivuu-stream-stop".into())
+                            .spawn(move || {
+                                let _ = pipeline.set_state(gst::State::Null);
+                                drop(fd);
+                            });
+                    }
+                    return;
+                }
             }
         }
     }
@@ -280,29 +299,42 @@ impl Frames {
         self.request(pool, cancel, ReadMode::Cached).await
     }
     /// A single startup barrier for client redraws caused by taking HUD focus.
-    /// Keep the newest pixels throughout; do not stall on continuously animated
-    /// content or add any history/timestamp fence to normal live acquisition.
+    /// Wait on a short cadence so static screens genuinely observe a quiet
+    /// interval without busy-spinning on continuously animated content.
     pub async fn settled_frame(
         self: &Arc<Self>,
         pool: &Rc<TaskPool>,
         cancel: &gio::Cancellable,
     ) -> Result<Arc<RgbaImage>, String> {
+        const CADENCE: Duration = Duration::from_millis(40);
+        const MAX_WAIT: Duration = Duration::from_millis(400);
         let mut previous = self.frame(pool, cancel).await?;
         let started = Instant::now();
         let mut unchanged = 0;
-        while started.elapsed() < Duration::from_secs(2) {
+        while started.elapsed() < MAX_WAIT {
+            let remaining = MAX_WAIT.saturating_sub(started.elapsed());
+            let step = CADENCE.min(remaining);
+            if !step.is_zero() {
+                gio::CancellableFuture::new(gtk::glib::timeout_future(step), cancel.clone())
+                    .await
+                    .map_err(|_| t("Operation cancelled"))?;
+            }
             let current = self.frame(pool, cancel).await?;
-            let (a, b) = (previous.clone(), current.clone());
-            let task = pool
-                .submit(move |token| {
-                    token.check()?;
-                    Ok(Arc::ptr_eq(&a, &b) || a == b)
-                })
-                .map_err(|e| e.to_string())?;
-            let equal = gio::CancellableFuture::new(task.result(), cancel.clone())
-                .await
-                .map_err(|_| t("Operation cancelled"))?
-                .map_err(|e| e.to_string())?;
+            let equal = if Arc::ptr_eq(&previous, &current) {
+                true
+            } else {
+                let (a, b) = (previous.clone(), current.clone());
+                let task = pool
+                    .submit(move |token| {
+                        token.check()?;
+                        Ok(a == b)
+                    })
+                    .map_err(|e| e.to_string())?;
+                gio::CancellableFuture::new(task.result(), cancel.clone())
+                    .await
+                    .map_err(|_| t("Operation cancelled"))?
+                    .map_err(|e| e.to_string())?
+            };
             unchanged = if equal { unchanged + 1 } else { 0 };
             previous = current;
             if unchanged == 2 {
@@ -362,6 +394,8 @@ impl Frames {
             token.check()?;
             if let Some(error) = self
                 .lease
+                .lock()
+                .unwrap()
                 .pipeline
                 .as_ref()
                 .and_then(|p| p.bus())
@@ -382,7 +416,14 @@ impl Frames {
                     match self.sink.try_pull_sample(gst::ClockTime::ZERO) {
                         Some(sample) => Some(sample),
                         None if seen_before != self.consumed_seq.load(Ordering::Acquire) => {
-                            self.sink.try_pull_sample(gst::ClockTime::from_mseconds(10))
+                            let pulled =
+                                self.sink.try_pull_sample(gst::ClockTime::from_mseconds(10));
+                            if pulled.is_none() {
+                                // Sink is drained up to at least `seen_before`; clear stale
+                                // pending state when a prior pull raced with the pad probe.
+                                self.consumed_seq.fetch_max(seen_before, Ordering::Release);
+                            }
+                            pulled
                         }
                         None => None,
                     }
@@ -391,10 +432,7 @@ impl Frames {
                 self.sink.try_pull_sample(gst::ClockTime::from_mseconds(50))
             };
             if let Some(sample) = sample {
-                self.consumed_seq.store(
-                    seen_before.max(self.consumed_seq.load(Ordering::Acquire)),
-                    Ordering::Release,
-                );
+                self.consumed_seq.fetch_max(seen_before, Ordering::Release);
                 let caps = sample
                     .caps()
                     .ok_or_else(|| TaskError::Failed(t("The system returned no image")))?;

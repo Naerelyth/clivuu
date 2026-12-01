@@ -33,7 +33,7 @@ pub(super) async fn image(
         {
             reader.clean_image(request.viewport, pool, token).await?
         } else {
-            let reader = open(connection, pool, request.viewport, outputs, token, false).await?;
+            let reader = open(connection, pool, request.viewport, outputs, token).await?;
             if token.is_cancelled() {
                 reader.close(pool).await;
                 return Err(t("Operation cancelled"));
