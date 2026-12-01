@@ -99,7 +99,8 @@ export async function probe(observer){
   check('niri teardown restores native application pointer interaction',count()>clicks);
   // The same real GTK preferences fixture on niri's native Wayland backend.
   const preferenceAction=(...args)=>run([`${prefix}/usr/bin/niri`,'msg','action',...args],null,null,environment);
-  await preferenceAction('spawn','--','/tmp/clivuu-target/release/examples/preferences_probe');
+  const binDir=GLib.getenv('CLIVUU_TEST_BIN_DIR')||'/tmp/clivuu-target/release';
+  await preferenceAction('spawn','--',`${binDir}/examples/preferences_probe`);
   const preferencePath=`${directory}/preferences-wayland-input.json`;
   await wait(()=>GLib.file_test(`${directory}/preferences-wayland-ready`,GLib.FileTest.EXISTS),600);
   await wait(()=>GLib.file_test(preferencePath,GLib.FileTest.EXISTS));
@@ -268,7 +269,7 @@ export async function probe(observer){
   await execute({command:'empty-group'});
   const dragImage=GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB,false,8,400,200);dragImage.fill(0x667788ff);dragImage.savev(`${directory}/native-drag-source.png`,'png',[],[]);
   GLib.file_set_contents(`${directory}/pin-source.png`,GLib.file_get_contents(`${directory}/native-drag-source.png`)[1]);
-  await preferenceAction('spawn','--','/tmp/clivuu-target/release/examples/pin_drop_probe');
+  await preferenceAction('spawn','--',`${binDir}/examples/pin_drop_probe`);
   let dragWindow;await wait(async()=>dragWindow=(await msg('windows')).find(w=>w.title==='Clivuu drag source fixture'));
   const dragId=String(dragWindow.id);await preferenceAction('move-window-to-floating','--id',dragId);await preferenceAction('set-window-width','--id',dragId,'300');await preferenceAction('set-window-height','--id',dragId,'200');await preferenceAction('move-floating-window','--id',dragId,'--x','700','--y','380');
   for(let n=0;n<2;n++){

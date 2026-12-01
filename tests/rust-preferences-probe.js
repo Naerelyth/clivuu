@@ -16,7 +16,8 @@ export async function probe(observer){
  const applications=`${GLib.getenv('XDG_DATA_HOME')}/applications`;
  const icon=`${GLib.getenv('CLIVUU_DESKTOP_DIR')}/icons/clivoo.svg`;
  GLib.mkdir_with_parents(applications,0o700);
- const launcher=(id,wmclass)=>GLib.file_set_contents(`${applications}/${id}`,`[Desktop Entry]\nType=Application\nName=Clivuu\nExec=/tmp/clivuu-target/release/clivuu\nIcon=${icon}\n${wmclass?'StartupWMClass=io.github.naerelyth.clivuu\n':''}`);
+ const binDir=GLib.getenv('CLIVUU_TEST_BIN_DIR')||'/tmp/clivuu-target/release';
+ const launcher=(id,wmclass)=>GLib.file_set_contents(`${applications}/${id}`,`[Desktop Entry]\nType=Application\nName=Clivuu\nExec=${binDir}/clivuu\nIcon=${icon}\n${wmclass?'StartupWMClass=io.github.naerelyth.clivuu\n':''}`);
  const execute=r=>new Promise((resolve,reject)=>Gio.DBus.session.call('io.github.naerelyth.Clivuu.Desktop','/io/github/naerelyth/Clivuu/Desktop','io.github.naerelyth.Clivuu.Desktop1','Execute',new GLib.Variant('(s)',[JSON.stringify({protocol:1,...r})]),null,0,30000,null,(c,res)=>{try{resolve(JSON.parse(c.call_finish(res).deep_unpack()[0]));}catch(e){reject(e);}}));
  try{
   Main.overview.hide();await pause(400);
@@ -24,7 +25,7 @@ export async function probe(observer){
    if(backend==='wayland')GLib.unlink(`${applications}/io.github.naerelyth.clivuu.desktop`);
    launcher(id,wmclass);await wait(()=>Shell.AppSystem.get_default().lookup_app(id),'launcher registration');
    const prefix=`preferences-${backend}`;
-   const probe=run(['/tmp/clivuu-target/release/examples/preferences_probe'],null,null,{GDK_BACKEND:backend,G_DEBUG:'fatal-warnings'});
+   const probe=run([`${binDir}/examples/preferences_probe`],null,null,{GDK_BACKEND:backend,G_DEBUG:'fatal-warnings'});
    let failed;probe.catch(e=>failed=e);
    await wait(()=>failed||GLib.file_test(`${directory}/${prefix}-ready`,GLib.FileTest.EXISTS),'GTK checks',500);if(failed)throw failed;
    GLib.file_set_contents(`${directory}/${prefix}-identity.json`,JSON.stringify(global.get_window_actors().map(a=>({title:a.meta_window.get_title(),wmclass:a.meta_window.get_wm_class(),gtk:a.meta_window.get_gtk_application_id(),app:appId(a.meta_window)}))));
@@ -83,9 +84,9 @@ export async function probe(observer){
   GLib.unlink(`${applications}/io.github.naerelyth.clivuu.desktop`);
   launcher('clivuu.desktop',false);await wait(()=>Shell.AppSystem.get_default().lookup_app('clivuu.desktop'),'renamed launcher');
   const packaged=GLib.getenv('CLIVUU_TEST_APPIMAGE')==='1';
-  const cli=packaged?observer._workerPath():'/tmp/clivuu-target/release/clivuu';
+  const cli=packaged?observer._workerPath():`${binDir}/clivuu`;
   const launch=new Gio.SubprocessLauncher({flags:0});launch.setenv('GDK_BACKEND','x11',true);launch.setenv('CLIVUU_LANGUAGE','en',true);launch.set_stderr_file_path(`${directory}/preferences-service.log`);
-  if(packaged){launch.setenv('CLIVUU_DESKTOP_DIR','',true);child=launch.spawnv([cli]);}else child=launch.spawnv(['/tmp/clivuu-target/release/clivuu-desktop']);
+  if(packaged){launch.setenv('CLIVUU_DESKTOP_DIR','',true);child=launch.spawnv([cli]);}else child=launch.spawnv([GLib.getenv('CLIVUU_TEST_DESKTOP_BINARY')||`${binDir}/clivuu-desktop`]);
   await wait(async()=>{try{return(await execute({command:'status'})).ready;}catch{return false;}},'service');
   await execute({command:'open-preferences'});await wait(()=>windows().length===1,'first window');
   const first=windows()[0],sequence=first.get_stable_sequence();

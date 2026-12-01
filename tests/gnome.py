@@ -96,7 +96,10 @@ if args.rust_monitors:env.update(CLIVUU_TEST_TWO_MONITORS='0' if args.single_mon
 env['CLIVUU_TEST_EXTENSION_UUID']=extension.name
 with args.binary.open('rb')as stream:appimage=stream.read(11)[8:11]==b'AI\x02'
 if appimage:env.update(APPIMAGE_EXTRACT_AND_RUN='1',CLIVUU_TEST_APPIMAGE='1')
-else:env.setdefault('CLIVUU_TEST_DESKTOP_BINARY',str(args.binary.resolve().parent/'clivuu-desktop'))
+else:
+    bin_dir=str(args.binary.resolve().parent)
+    env.setdefault('CLIVUU_TEST_BIN_DIR',bin_dir)
+    env.setdefault('CLIVUU_TEST_DESKTOP_BINARY',str(args.binary.resolve().parent/'clivuu-desktop'))
 if panel_source.is_dir() and not args.rust_scrolling_grid:env['CLIVUU_TEST_PANEL']='1'
 print(f"Isolated GNOME test: {directory}", flush=True)
 with (directory / 'session.log').open('w') as log:

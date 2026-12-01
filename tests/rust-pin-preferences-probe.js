@@ -20,9 +20,10 @@ export async function probe(observer){
  const menu=async label=>{const p=(await status()).images.find(p=>!p.closed&&!p.hidden);await click(p.rect,3);await wait(async()=>(await status()).pinUi.menu);const b=(await status()).pinUi.menu.buttons.find(b=>b.label===label);if(!b)throw new Error('missing '+label);await click(b.rect);};
  try{
   Main.overview.hide();
-  await run(['/tmp/clivuu-target/release/examples/pin_preferences_probe'],null,null,{GDK_BACKEND:'wayland',G_DEBUG:'fatal-warnings'});
+  const binDir=GLib.getenv('CLIVUU_TEST_BIN_DIR')||'/tmp/clivuu-target/release';
+  await run([`${binDir}/examples/pin_preferences_probe`],null,null,{GDK_BACKEND:'wayland',G_DEBUG:'fatal-warnings'});
   results.push(...JSON.parse(new TextDecoder().decode(GLib.file_get_contents(`${directory}/pin-ui-results.json`)[1])));
-  await run(['/tmp/clivuu-target/release/examples/pin_preferences_probe'],null,null,{GDK_BACKEND:'wayland',G_DEBUG:'fatal-warnings',XDG_CURRENT_DESKTOP:'niri'});
+  await run([`${binDir}/examples/pin_preferences_probe`],null,null,{GDK_BACKEND:'wayland',G_DEBUG:'fatal-warnings',XDG_CURRENT_DESKTOP:'niri'});
   results.push(...JSON.parse(new TextDecoder().decode(GLib.file_get_contents(`${directory}/pin-ui-results.json`)[1])).map(r=>({...r,name:`non-GNOME settings: ${r.name}`})));
 
   const cli=observer._workerPath();const setting=async(k,v)=>{await run([cli,'config','set',k,typeof v==='string'?v:JSON.stringify(v)]);await pause(160);};
@@ -67,7 +68,7 @@ export async function probe(observer){
   await execute({command:'reopen-pin'});const warning=global.get_window_actors().map(a=>a.meta_window).find(w=>w.get_title()==='Destroy these pins?');warning.activate(global.get_current_time());await pause(200);
   const wr=warning.get_frame_rect();await click({x:wr.x+wr.width*0.75,y:wr.y+wr.height-45,width:1,height:1});
   const destroyed=await destruction;check('bulk destroy revalidates closed status after confirmation',destroyed.destroyed===1&&(await status()).pins===1&&(await status()).closedPins===0);await setting('pin-confirm-destroy',false);await clear();
-  const launch=new Gio.SubprocessLauncher({flags:0});launch.setenv('GDK_BACKEND','wayland',true);dropTarget=launch.spawnv(['/tmp/clivuu-target/release/examples/pin_drop_probe']);
+  const launch=new Gio.SubprocessLauncher({flags:0});launch.setenv('GDK_BACKEND','wayland',true);dropTarget=launch.spawnv([`${binDir}/examples/pin_drop_probe`]);
   await wait(()=>global.get_window_actors().some(a=>a.meta_window.get_title()==='Clivuu drag source fixture'));
   const source=global.get_window_actors().map(a=>a.meta_window).find(w=>w.get_title()==='Clivuu drag source fixture');source.move_frame(false,700,300);await pause(300);
   for(let n=0;n<2;n++){

@@ -15,9 +15,10 @@ export async function probe(observer){
  const bytes=path=>GLib.file_get_contents(path)[1];
  try{
   Main.overview.hide();await pause(300);
-  const packaged=GLib.getenv('CLIVUU_TEST_APPIMAGE')==='1',cli=packaged?observer._workerPath():'/tmp/clivuu-target/release/clivuu';
+  const binDir=GLib.getenv('CLIVUU_TEST_BIN_DIR')||'/tmp/clivuu-target/release';
+  const packaged=GLib.getenv('CLIVUU_TEST_APPIMAGE')==='1',cli=packaged?observer._workerPath():`${binDir}/clivuu`;
   const launcher=new Gio.SubprocessLauncher({flags:0});launcher.setenv('GDK_BACKEND','x11',true);launcher.setenv('CLIVUU_LANGUAGE','en',true);launcher.set_stderr_file_path(`${directory}/saving-service.log`);
-  if(packaged){launcher.setenv('CLIVUU_DESKTOP_DIR','',true);child=launcher.spawnv([cli]);}else child=launcher.spawnv(['/tmp/clivuu-target/release/clivuu-desktop']);
+  if(packaged){launcher.setenv('CLIVUU_DESKTOP_DIR','',true);child=launcher.spawnv([cli]);}else child=launcher.spawnv([GLib.getenv('CLIVUU_TEST_DESKTOP_BINARY')||`${binDir}/clivuu-desktop`]);
   await wait(async()=>{try{return(await status()).ready;}catch{return false;}});
   const set=async(k,v)=>{await run([cli,'config','set',k,String(v)]);};
   await set('image-save-notify',false);await set('video-save-notify',false);

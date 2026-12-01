@@ -20,9 +20,10 @@ export async function probe(observer){
   signal=global.backend.get_remote_access_controller().connect('new-handle',(_,handle)=>{const state={handle,stopped:false};handle.connect('stopped',()=>state.stopped=true);handles.push(state);});
   GLib.file_set_contents(`${directory}/fixture-color`,'#2468ac');fixture=Gio.Subprocess.new(['gjs','-m',`${directory}/fixture.js`],0);await pause(1200);Main.overview.hide();await pause(300);
   const window=global.get_window_actors().map(a=>a.meta_window).find(w=>w.get_title()==='Clivuu focus fixture');check('cursor oracle is a native Wayland application',window.get_client_type()===Meta.WindowClientType.WAYLAND);window.activate(global.get_current_time());await pause(300);
-  const packaged=GLib.getenv('CLIVUU_TEST_APPIMAGE')==='1',cli=packaged?observer._workerPath():'/tmp/clivuu-target/release/clivuu';
+  const binDir=GLib.getenv('CLIVUU_TEST_BIN_DIR')||'/tmp/clivuu-target/release';
+  const packaged=GLib.getenv('CLIVUU_TEST_APPIMAGE')==='1',cli=packaged?observer._workerPath():`${binDir}/clivuu`;
   const launcher=new Gio.SubprocessLauncher({flags:0});launcher.setenv('GDK_BACKEND','x11',true);launcher.setenv('CLIVUU_LANGUAGE','en',true);launcher.set_stderr_file_path(`${directory}/cursor-service.log`);
-  if(packaged){launcher.setenv('CLIVUU_DESKTOP_DIR','',true);child=launcher.spawnv([cli]);}else child=launcher.spawnv(['/tmp/clivuu-target/release/clivuu-desktop']);
+  if(packaged){launcher.setenv('CLIVUU_DESKTOP_DIR','',true);child=launcher.spawnv([cli]);}else child=launcher.spawnv([GLib.getenv('CLIVUU_TEST_DESKTOP_BINARY')||`${binDir}/clivuu-desktop`]);
   await wait(async()=>{try{return(await execute({command:'status'})).ready;}catch{return false;}},'service');
   const capture=async(name)=>execute({command:'snip',mode:'full',output:`${directory}/${name}.png`});
   await authorizeScreenshot(()=>capture('static-baseline'));

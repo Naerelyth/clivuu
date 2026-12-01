@@ -6,7 +6,8 @@ export async function probe(){
  const directory=GLib.getenv('CLIVUU_TEST_DIR'),results=[];
  try{
   Main.overview.hide();await pause(300);
-  await run(['/tmp/clivuu-target/release/examples/preferences_sections_probe'],null,null,{GDK_BACKEND:'wayland',G_DEBUG:'fatal-warnings'});
+  const binDir=GLib.getenv('CLIVUU_TEST_BIN_DIR')||'/tmp/clivuu-target/release';
+  await run([`${binDir}/examples/preferences_sections_probe`],null,null,{GDK_BACKEND:'wayland',G_DEBUG:'fatal-warnings'});
   const frames=JSON.parse(new TextDecoder().decode(GLib.file_get_contents(`${directory}/section-frames.json`)[1]));
   const summaries={};
   for(const page of ['capture','save','control']){

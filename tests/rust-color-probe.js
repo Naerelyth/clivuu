@@ -31,7 +31,8 @@ export async function probe() {
   owner=Gio.bus_own_name_on_connection(Gio.DBus.session,'io.github.naerelyth.Clivuu.ColorTest',Gio.BusNameOwnerFlags.NONE,()=>owned=true,()=>{});
   await wait(()=>owned,'private portal name');
   const launch=new Gio.SubprocessLauncher({flags:0});launch.set_stderr_file_path(`${directory}/color-probe.log`);launch.setenv('GDK_BACKEND','wayland',true);launch.setenv('CLIVUU_LANGUAGE','en',true);
-  child=launch.spawnv(['/tmp/clivuu-target/release/examples/color_probe']);
+  const binDir=GLib.getenv('CLIVUU_TEST_BIN_DIR')||'/tmp/clivuu-target/release';
+  child=launch.spawnv([`${binDir}/examples/color_probe`]);
   await wait(()=>GLib.file_test(`${directory}/color-probe-state.json`,GLib.FileTest.EXISTS),'GTK window');
   Main.overview.hide();
   let settings;await wait(()=>settings=global.get_window_actors().map(a=>a.meta_window).find(w=>w.get_title()==='Clivuu Preferences'),'settings surface');

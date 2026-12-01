@@ -14,11 +14,12 @@ export async function probe(observer){
  const execute=r=>new Promise((resolve,reject)=>Gio.DBus.session.call('io.github.naerelyth.Clivuu.Desktop','/io/github/naerelyth/Clivuu/Desktop','io.github.naerelyth.Clivuu.Desktop1','Execute',new GLib.Variant('(s)',[JSON.stringify({protocol:1,...r})]),null,0,130000,null,(c,res)=>{try{resolve(JSON.parse(c.call_finish(res).deep_unpack()[0]));}catch(e){reject(e);}}));
  const notifications=()=>Main.messageTray.getSources().filter(s=>s.title==='Clivuu').flatMap(s=>s.notifications??[]);
  try{
+  const binDir=GLib.getenv('CLIVUU_TEST_BIN_DIR')||'/tmp/clivuu-target/release';
   for(const[locale,app,label]of[['zh_CN.UTF-8','en','在文件管理器中显示'],['en_US.UTF-8','zh-CN','Show in Files'],['de_DE.UTF-8','zh-CN','Show in Files']]){
-   await run(['/tmp/clivuu-target/release/examples/notification_probe',label],null,null,{LC_ALL:locale,LANGUAGE:locale,CLIVUU_LANGUAGE:app});
+   await run([`${binDir}/examples/notification_probe`,label],null,null,{LC_ALL:locale,LANGUAGE:locale,CLIVUU_LANGUAGE:app});
   }
   check('system action labels ignore application language and fall back to English',true);
-  await run(['dbus-run-session','--','/tmp/clivuu-target/release/examples/notification_probe'],null,null,{GDK_BACKEND:'x11',GIO_USE_VFS:'local',CLIVUU_TEST_NOTIFICATION_THEME:'1'});
+  await run(['dbus-run-session','--',`${binDir}/examples/notification_probe`],null,null,{GDK_BACKEND:'x11',GIO_USE_VFS:'local',CLIVUU_TEST_NOTIFICATION_THEME:'1'});
   check('private notification protocol preserves themes, image aspect, actions and daemon restart',true);
   // This is deliberately a generic manager, not Nautilus.
   await new Promise((resolve,reject)=>Gio.DBus.session.call('org.freedesktop.DBus','/org/freedesktop/DBus','org.freedesktop.DBus','RequestName',new GLib.Variant('(su)',['org.freedesktop.FileManager1',0]),null,0,5000,null,(c,r)=>{try{resolve(c.call_finish(r));}catch(e){reject(e);}}));
@@ -27,7 +28,7 @@ export async function probe(observer){
   GLib.file_set_contents(`${directory}/fixture-color`,'#2468ac');fixture=Gio.Subprocess.new(['gjs','-m',`${directory}/fixture.js`],0);await pause(1500);Main.overview.hide();await pause(300);
   const cli=observer._workerPath(),packaged=GLib.getenv('CLIVUU_TEST_APPIMAGE')==='1';
   const launcher=new Gio.SubprocessLauncher({flags:0});launcher.setenv('GDK_BACKEND','x11',true);launcher.setenv('CLIVUU_LANGUAGE','zh-CN',true);launcher.setenv('LC_ALL','C.UTF-8',true);launcher.setenv('LANGUAGE','en',true);launcher.set_stderr_file_path(`${directory}/notification-service.log`);
-  if(packaged){launcher.setenv('CLIVUU_DESKTOP_DIR','',true);child=launcher.spawnv([cli]);}else child=launcher.spawnv(['/tmp/clivuu-target/release/clivuu-desktop']);
+  if(packaged){launcher.setenv('CLIVUU_DESKTOP_DIR','',true);child=launcher.spawnv([cli]);}else child=launcher.spawnv([GLib.getenv('CLIVUU_TEST_DESKTOP_BINARY')||`${binDir}/clivuu-desktop`]);
   await wait(async()=>{try{return(await execute({command:'status'})).ready;}catch{return false;}},'startup');
   for(const[key,value]of[['image-auto-save','true'],['image-auto-directory',`${directory}/auto`],['image-save-notify','true'],['video-save-notify','true']])await run([cli,'config','set',key,value]);
   const saved=await authorizeScreenshot(()=>execute({command:'snip',rect:{x:200,y:200,width:360,height:180},output:'clipboard'}));
