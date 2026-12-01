@@ -234,7 +234,8 @@ impl CaptureDocument {
                     ocr.settings.engine = engine;
                     ocr.settings.model_id = model_id.clone();
                 }
-                if let Some(cfg) = self.live_config.borrow().as_ref() {
+                let cfg = self.live_config.borrow().clone();
+                if let Some(cfg) = cfg {
                     let _ = cfg.set("ocr-engine", serde_json::Value::from(engine.as_str()));
                     if engine != OcrEngineChoice::Tesseract {
                         let _ = cfg.set("ocr-model", serde_json::Value::from(model_id));
@@ -248,7 +249,8 @@ impl CaptureDocument {
                     ocr.settings.smart_paragraphs = !ocr.settings.smart_paragraphs;
                     ocr.settings.smart_paragraphs
                 };
-                if let Some(cfg) = self.live_config.borrow().as_ref() {
+                let cfg = self.live_config.borrow().clone();
+                if let Some(cfg) = cfg {
                     let _ = cfg.set("ocr-smart-paragraphs", serde_json::Value::from(next));
                 }
                 self.refresh();
@@ -262,7 +264,8 @@ impl CaptureDocument {
                 self.copy_ocr_text_in_place();
             }
             OcrBarAction::PinText => {
-                if let Some(text) = self.ocr.borrow().text_to_copy() {
+                let text = self.ocr.borrow().text_to_copy();
+                if let Some(text) = text {
                     self.ocr_text_pin.replace(Some(text));
                     (self.command)(Command::PinText);
                 }
@@ -810,7 +813,8 @@ impl CaptureDocument {
                         }
                     } else if m.is_empty() && matches!(*key, gdk::Key::Return | gdk::Key::KP_Enter)
                     {
-                        if let Some(text) = self.ocr.borrow().text_to_copy() {
+                        let text = self.ocr.borrow().text_to_copy();
+                        if let Some(text) = text {
                             self.ocr_confirmed_text.replace(Some(text));
                             self.deactivate_ocr();
                             (self.command)(Command::ConfirmOcrText);

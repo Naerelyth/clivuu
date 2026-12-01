@@ -108,7 +108,8 @@ impl OcrBar {
     }
 
     fn emit(&self, action: OcrBarAction) {
-        if let Some(cb) = self.0.on_action.borrow().as_ref().cloned() {
+        let cb = self.0.on_action.borrow().clone();
+        if let Some(cb) = cb {
             cb(action);
         }
     }

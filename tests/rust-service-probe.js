@@ -60,7 +60,7 @@ export async function probe(observer){
   check('capture editor uses an override-redirect desktop surface, not a managed editor window',overlay.get_window_type()===Meta.WindowType.OVERRIDE_OTHER&&overlay.get_frame_rect().width===global.stage.width);
   let busy=false;try{await execute({command:'snip'});}catch{busy=true;}check('concurrent capture is rejected while status remains responsive',busy&&(await execute({command:'status'})).busy);
   move(1000,650);await pause(100);await drag([200,200],[700,500]);
-  await key(Clutter.KEY_2);await drag([280,260],[350,330]);await key(Clutter.KEY_z,true);await key(Clutter.KEY_c,true);
+  await key(Clutter.KEY_2,true);await drag([280,260],[350,330]);await key(Clutter.KEY_z,true);await key(Clutter.KEY_c,true);
   const region=await selected;await wait(()=>overlays().length===0);const cropped=image(output);
   check('real native selection and common Undo export the exact original region',region.rect.x===200&&region.rect.y===200&&cropped.width===500&&cropped.height===300&&pixel(cropped,100,100).join(',')==='36,104,172');
   check('completed capture destroys its platform host and clears busy state',!(await execute({command:'status'})).busy&&overlays().length===0);
@@ -78,10 +78,10 @@ export async function probe(observer){
   const clipboard=await execute({command:'snip',rect:{x:200,y:200,width:500,height:300},output:'clipboard'}),clipboardFile=`${directory}/rust-service-clipboard.png`;
   await run(['gjs','-m',`${directory}/clipboard-read.js`,clipboardFile],null,null,{GDK_BACKEND:'x11'});
   const copied=image(clipboardFile);check('native service owns a readable image/png clipboard after capture returns',clipboard.action==='clipboard'&&copied.width===500&&copied.height===300&&pixel(copied,100,100).join(',')==='36,104,172');
-  const chosenPath=`${directory}/rust-service-chosen.png`,saving=execute({command:'snip'});await wait(()=>overlays().length===1);await drag([200,200],[700,500]);await key(Clutter.KEY_s);
+  const chosenPath=`${directory}/rust-service-chosen.png`,saving=execute({command:'snip'});await wait(()=>overlays().length===1);await drag([200,200],[700,500]);await key(Clutter.KEY_s,true);
   await saveChooser(chosenPath);const saved=await saving;const chosen=image(chosenPath);
   check('Save opens the system file chooser and writes only the chosen image location',saved.path===chosenPath&&chosen.width===500&&chosen.height===300);
-  const dismiss=execute({command:'snip'});await wait(()=>overlays().length===1);await drag([200,200],[700,500]);await key(Clutter.KEY_s);await saveChooser();
+  const dismiss=execute({command:'snip'});await wait(()=>overlays().length===1);await drag([200,200],[700,500]);await key(Clutter.KEY_s,true);await saveChooser();
   check('dismissing the system save chooser cancels without leaving the service busy',(await dismiss).cancelled&&!(await execute({command:'status'})).busy);
   const reservedDialog=execute({command:'snip',mode:'full',output:'file-dialog'});await saveChooser();
   check('file-dialog protocol action opens a chooser rather than a literal file',(await reservedDialog).cancelled);
@@ -89,9 +89,9 @@ export async function probe(observer){
    const discarded=await execute({command:'snip',mode:'full',output:token});
    check(`${token} protocol action succeeds without a file or chooser`,discarded.ok&&!discarded.path);
   }
-  const explicitCopy=execute({command:'snip',output:'clipboard'});await wait(()=>overlays().length===1);await drag([200,200],[700,500]);await key(Clutter.KEY_s);
+  const explicitCopy=execute({command:'snip',output:'clipboard'});await wait(()=>overlays().length===1);await drag([200,200],[700,500]);await key(Clutter.KEY_s,true);
   check('explicit clipboard destination overrides a toolbar Save action',(await explicitCopy).action==='clipboard');
-  const explicitPath=`${directory}/rust-service-override.png`,explicitPin=execute({command:'snip',output:explicitPath});await wait(()=>overlays().length===1);await drag([200,200],[700,500]);await key(Clutter.KEY_p);
+  const explicitPath=`${directory}/rust-service-override.png`,explicitPin=execute({command:'snip',output:explicitPath});await wait(()=>overlays().length===1);await drag([200,200],[700,500]);await key(Clutter.KEY_t,true);
   check('explicit file path overrides a toolbar Pin action while honoring explicit output priority',(await explicitPin).path===explicitPath&&image(explicitPath).width===500);
   await run([observer._workerPath(),'config','set','capture-cursor','true']);move(450,350);await pause(200);
   const cursorPath=`${directory}/rust-service-cursor.png`;await execute({command:'snip',mode:'full',output:cursorPath});const withCursor=image(cursorPath);

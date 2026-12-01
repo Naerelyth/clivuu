@@ -2095,7 +2095,8 @@ impl Pins {
             return true;
         }
 
-        if let Some(doc) = self.data.borrow().get(&id).and_then(|d| d.editor.clone()) {
+        let doc = self.data.borrow().get(&id).and_then(|d| d.editor.clone());
+        if let Some(doc) = doc {
             doc.dispatch(Action::CommitText);
             doc.dispatch(Action::Tool(Tool::Select));
             doc.dispatch(Action::Deselect);
@@ -2175,7 +2176,8 @@ impl Pins {
                     d.ocr.settings.engine = engine;
                     d.ocr.settings.model_id = model_id.clone();
                 }
-                if let Some(cfg) = self.live_config.borrow().as_ref() {
+                let cfg = self.live_config.borrow().clone();
+                if let Some(cfg) = cfg {
                     let _ = cfg.set("ocr-engine", serde_json::Value::from(engine.as_str()));
                     if engine != clivuu_core::ocr::OcrEngineChoice::Tesseract {
                         let _ = cfg.set("ocr-model", serde_json::Value::from(model_id));
@@ -2193,7 +2195,8 @@ impl Pins {
                     d.ocr.settings.smart_paragraphs
                 };
                 self.ocr_settings.borrow_mut().smart_paragraphs = next;
-                if let Some(cfg) = self.live_config.borrow().as_ref() {
+                let cfg = self.live_config.borrow().clone();
+                if let Some(cfg) = cfg {
                     let _ = cfg.set("ocr-smart-paragraphs", serde_json::Value::from(next));
                 }
                 self.sync();
