@@ -314,6 +314,24 @@ export async function probe(){
    move(x,y);await wait(()=>capture().pointer?.[0]===x&&capture().pointer?.[1]===y);
    check(`native capture outside (${x},${y}) uses ${name} without changing the crop`,capture().cursor===name&&capture().rect.x===520&&capture().rect.y===140&&capture().rect.width===400&&capture().rect.height===340&&!capture().lens);
   }
+  // Outside South press + continuous drag shrinks past the pre-click bottom edge
+  // and flips across the anchored top edge while keeping the magnifier active.
+  move(720,550);await pause(80);pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.PRESSED);
+  await wait(()=>capture().drag?.kind==='expand'&&capture().rect.y+capture().rect.height===551);
+  check('outside bottom press immediately expands South edge and shows magnifier',capture().rect.x===520&&capture().rect.width===400&&capture().rect.y===140&&capture().lens&&!capture().keyTips.visible&&capture().cursor==='ns-resize'&&capture().pixel[0]===720&&capture().pixel[1]===550);
+  move(720,300);await wait(()=>capture().rect.y+capture().rect.height===301);
+  check('continuing outside bottom drag shrinks past pre-click bottom edge with magnifier',capture().rect.x===520&&capture().rect.width===400&&capture().rect.y===140&&capture().lens&&capture().cursor==='ns-resize'&&capture().pixel[1]===300);
+  move(720,80);await wait(()=>capture().rect.y===80&&capture().rect.height===60);
+  check('continuing outside bottom drag past top anchor flips smoothly while keeping anchor fixed',capture().rect.x===520&&capture().rect.width===400&&capture().rect.y+capture().rect.height===140&&capture().lens&&capture().cursor==='ns-resize'&&capture().pixel[1]===80);
+  move(720,479);await wait(()=>capture().rect.y===140&&capture().rect.height===340);
+  pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.RELEASED);await wait(()=>capture().drag===null&&capture().toolbar);
+  // Outside SE corner press + drag flipping vertically swaps the diagonal cursor.
+  move(1000,550);await pause(80);pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.PRESSED);
+  await wait(()=>capture().drag?.kind==='expand'&&capture().rect.x+capture().rect.width===1001&&capture().rect.y+capture().rect.height===551);
+  move(800,80);await wait(()=>capture().rect.x===520&&capture().rect.width===281&&capture().rect.y===80&&capture().rect.height===60);
+  check('outside corner drag shrinks, flips across top anchor, updates corner cursor, and shows magnifier',capture().lens&&capture().cursor==='nesw-resize'&&capture().pixel[0]===800&&capture().pixel[1]===80);
+  move(919,479);await wait(()=>capture().rect.x===520&&capture().rect.width===400&&capture().rect.y===140&&capture().rect.height===340);
+  pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.RELEASED);await wait(()=>capture().drag===null&&capture().toolbar);
   move(920,480);await pause(100);pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.PRESSED);await pause(80);move(1100,700);await wait(()=>capture().drag?.kind==='resize'&&capture().lens&&capture().pointer?.[0]===1100);
   check('native border resize activates the magnifier while hiding stationary key tips and preserving its included-edge pixel',!capture().keyTips.visible&&capture().pixel[0]===1099&&capture().pixel[1]===699);
   move(1279,799);await pause(150);pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.RELEASED);await wait(()=>capture().drag===null&&capture().lens&&capture().toolbar&&capture().keyTips.visible);
@@ -373,8 +391,11 @@ export async function probe(){
   await legacyTool(Clutter.KEY_1);await wait(()=>capture().tool==='select');
   move(200,500);await pause(100);pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.PRESSED);
   await wait(()=>capture().drag?.kind==='expand');
-  check('outside press immediately expands the facing edge without a magnifier',capture().rect.x===200&&!capture().lens);
-  move(150,500);await wait(()=>capture().rect.x===150);move(250,500);await wait(()=>capture().rect.x===250);
+  check('outside press immediately expands the facing edge with a magnifier',capture().rect.x===200&&capture().lens&&capture().cursor==='ew-resize'&&capture().pixel[0]===200);
+  move(150,500);await wait(()=>capture().rect.x===150);
+  move(650,500);await wait(()=>capture().rect.x===650);
+  check('outside West drag shrinks past the pre-click West edge while keeping magnifier and East anchor',capture().rect.x+capture().rect.width===1280&&capture().rect.y===140&&capture().rect.height===660&&capture().lens&&capture().cursor==='ew-resize'&&capture().pixel[0]===650);
+  move(250,500);await wait(()=>capture().rect.x===250);
   pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.RELEASED);await wait(()=>capture().drag===null);
   await click({x:50,y:100,width:0,height:0});await wait(()=>capture().rect.x===50&&capture().rect.y===100);
   check('outside corner click includes existing external ink without modifying it',JSON.stringify(capture().marks)===outsideInk&&capture().lens&&capture().rect.x+capture().rect.width===1280&&capture().rect.y+capture().rect.height===800&&!capture().keyTips.visible);

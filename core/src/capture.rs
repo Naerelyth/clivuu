@@ -205,6 +205,14 @@ pub fn resize_edge(r: Bounds, p: Point, margin: f64) -> [bool; 4] {
         n.min(s) <= margin && n >= s,
     ]
 }
+fn facing_edges(r: Bounds, p: Point) -> [bool; 4] {
+    [
+        p[0] < r.x,
+        p[1] < r.y,
+        p[0] >= r.x + r.width,
+        p[1] >= r.y + r.height,
+    ]
+}
 impl Selection {
     pub fn new(outputs: Vec<Output>, windows: Vec<Bounds>, preset: Option<Bounds>) -> Option<Self> {
         if outputs.is_empty()
@@ -315,6 +323,10 @@ impl Selection {
         let s = self.scale_at(p);
         p.map(|v| (v * s + 0.5).floor() / s)
     }
+    fn pixel_at(&self, p: Point) -> Point {
+        let s = self.scale_at(p);
+        p.map(|v| (v * s + 1e-9).floor() / s)
+    }
     fn bounds_from_points_scaled(&self, a: Point, b: Point, scale: f64) -> Bounds {
         let s = if scale.is_finite() && scale > 0. {
             scale
@@ -404,7 +416,7 @@ impl Selection {
                     scale,
                 ),
                 DragKind::New => r,
-                DragKind::Expand => self.expanded(d.rect, p),
+                DragKind::Expand => self.expand_resize(d.rect, d.edge, p),
             };
         } else if !self.selected {
             self.hover(p);
@@ -429,6 +441,11 @@ impl Selection {
         } else {
             DragKind::New
         };
+        let edge = if kind == DragKind::Expand {
+            facing_edges(self.rect, p)
+        } else {
+            edge
+        };
         self.drag = Some(Drag {
             kind,
             point: self.snap_at(p),
@@ -437,7 +454,62 @@ impl Selection {
             selected: self.selected,
         });
         if kind == DragKind::Expand {
-            self.rect = self.expanded(self.rect, p);
+            self.rect = self.expand_resize(self.rect, edge, p);
+        }
+    }
+    fn drag_axis_state(&self, d: Drag, p: Point) -> Option<([bool; 2], Point, Point)> {
+        match d.kind {
+            DragKind::New => Some(([true, true], d.point, p)),
+            DragKind::Resize => Some((
+                [d.edge[0] || d.edge[2], d.edge[1] || d.edge[3]],
+                [
+                    if d.edge[0] {
+                        d.rect.x + d.rect.width
+                    } else {
+                        d.rect.x
+                    },
+                    if d.edge[1] {
+                        d.rect.y + d.rect.height
+                    } else {
+                        d.rect.y
+                    },
+                ],
+                [
+                    (if d.edge[0] {
+                        d.rect.x
+                    } else {
+                        d.rect.x + d.rect.width
+                    }) + p[0]
+                        - d.point[0],
+                    (if d.edge[1] {
+                        d.rect.y
+                    } else {
+                        d.rect.y + d.rect.height
+                    }) + p[1]
+                        - d.point[1],
+                ],
+            )),
+            DragKind::Expand => {
+                let edges = self.boundary(p);
+                let q = self.pixel_at(p);
+                Some((
+                    [d.edge[0] || d.edge[2], d.edge[1] || d.edge[3]],
+                    [
+                        if d.edge[0] {
+                            d.rect.x + d.rect.width
+                        } else {
+                            d.rect.x
+                        },
+                        if d.edge[1] {
+                            d.rect.y + d.rect.height
+                        } else {
+                            d.rect.y
+                        },
+                    ],
+                    [edges[0].unwrap_or(q[0]), edges[1].unwrap_or(q[1])],
+                ))
+            }
+            DragKind::Move => None,
         }
     }
     /// Feedback for the same geometry operation that a press would perform.
@@ -449,22 +521,29 @@ impl Selection {
         if self.drag.is_some_and(|d| d.kind == DragKind::Move) {
             return "move";
         }
-        let edge = if let Some(d) = self.drag.filter(|d| d.kind == DragKind::Resize) {
-            d.edge
+        let edge = if let Some(d) = self
+            .drag
+            .filter(|d| matches!(d.kind, DragKind::Resize | DragKind::Expand))
+        {
+            let active_x = d.edge[0] || d.edge[2];
+            let active_y = d.edge[1] || d.edge[3];
+            if active_x
+                && active_y
+                && let Some((_, opposite, moving)) = self.drag_axis_state(d, p)
+            {
+                let eps = if d.kind == DragKind::Expand { 1e-9 } else { 0. };
+                let east = moving[0] + eps >= opposite[0];
+                let south = moving[1] + eps >= opposite[1];
+                [!east, !south, east, south]
+            } else {
+                d.edge
+            }
         } else {
-            // An expand press already updates self.rect. Use its original
-            // rectangle so the cursor does not turn into a move cursor mid-drag.
-            let r = self.drag.map_or(self.rect, |d| d.rect);
-            let edge = resize_edge(r, p, margin);
+            let edge = resize_edge(self.rect, p, margin);
             if edge.iter().any(|v| *v) {
                 edge
             } else {
-                [
-                    p[0] < r.x,
-                    p[1] < r.y,
-                    p[0] >= r.x + r.width,
-                    p[1] >= r.y + r.height,
-                ]
+                facing_edges(self.rect, p)
             }
         };
         match edge {
@@ -475,16 +554,84 @@ impl Selection {
             _ => "move",
         }
     }
-    fn expanded(&self, r: Bounds, p: Point) -> Bounds {
+    /// Anchor the opposite edge(s) of the pre-click rectangle along each active
+    /// facing axis so holding and dragging after an outside click can shrink
+    /// past the original edge or flip across the anchor, just like a border drag.
+    fn expand_resize(&self, r: Bounds, edge: [bool; 4], p: Point) -> Bounds {
         let scale = self.scale_at(p);
-        let p = self.snap_at(self.boundary_point(p));
-        self.bounds_from_points_scaled(
-            [r.x.min(p[0]), r.y.min(p[1])],
-            [
-                (r.x + r.width).max(p[0] + 1.),
-                (r.y + r.height).max(p[1] + 1.),
-            ],
-            scale,
+        let step = 1. / scale;
+        let edges = self.boundary(p);
+        let q = self.pixel_at(p);
+        let axis = |neg: bool,
+                    pos: bool,
+                    lo: f64,
+                    hi: f64,
+                    coord: f64,
+                    pix: f64,
+                    bound: Option<f64>,
+                    lim_lo: f64,
+                    lim_hi: f64| {
+            if !neg && !pos {
+                return (lo, hi);
+            }
+            let anchor = if neg { hi } else { lo };
+            let moving = if let Some(b) = bound {
+                if (b - anchor).abs() < step * 0.5 {
+                    if coord < b {
+                        (b - step).max(lim_lo)
+                    } else {
+                        (b + step).min(lim_hi)
+                    }
+                } else {
+                    b
+                }
+            } else if pix + 1e-9 < anchor {
+                pix
+            } else {
+                pix + step
+            };
+            let a = anchor.min(moving);
+            let b = anchor.max(moving);
+            if b - a < step * 0.5 {
+                if a + step <= lim_hi {
+                    (a, a + step)
+                } else {
+                    ((b - step).max(lim_lo), b)
+                }
+            } else {
+                (a, b)
+            }
+        };
+        let (x0, x1) = axis(
+            edge[0],
+            edge[2],
+            r.x,
+            r.x + r.width,
+            p[0],
+            q[0],
+            edges[0],
+            self.limit.x,
+            self.limit.x + self.limit.width,
+        );
+        let (y0, y1) = axis(
+            edge[1],
+            edge[3],
+            r.y,
+            r.y + r.height,
+            p[1],
+            q[1],
+            edges[1],
+            self.limit.y,
+            self.limit.y + self.limit.height,
+        );
+        intersect(
+            Bounds {
+                x: x0,
+                y: y0,
+                width: (x1 - x0).max(step),
+                height: (y1 - y0).max(step),
+            },
+            self.limit,
         )
     }
     pub fn end(&mut self) {
@@ -621,12 +768,12 @@ impl Selection {
     }
     pub fn show_lens(&self) -> bool {
         !self.selected
-            || self
-                .drag
-                .is_some_and(|d| matches!(d.kind, DragKind::New | DragKind::Resize))
+            || self.drag.is_some_and(|d| {
+                matches!(d.kind, DragKind::New | DragKind::Resize | DragKind::Expand)
+            })
     }
     /// Selection-mode magnifier visibility, including stationary hover inside
-    /// a completed selection while hiding during move or outside expansion.
+    /// a completed selection while hiding during move drags.
     pub fn show_lens_in_select(&self) -> bool {
         self.show_lens()
             || (self.drag.is_none() && self.pointer.is_some_and(|p| contains(self.rect, p)))
@@ -649,50 +796,10 @@ impl Selection {
                 f64::from(dimensions[1] - 1),
             ),
         ];
-        if let Some(d) = self
-            .drag
-            .filter(|d| matches!(d.kind, DragKind::New | DragKind::Resize))
+        if let Some(d) = self.drag
+            && let Some((sides, opposite, moving)) = self.drag_axis_state(d, p)
         {
-            let new = d.kind == DragKind::New;
-            let sides = if new {
-                [true, true]
-            } else {
-                [d.edge[0] || d.edge[2], d.edge[1] || d.edge[3]]
-            };
-            let opposite = if new {
-                d.point
-            } else {
-                [
-                    if d.edge[0] {
-                        d.rect.x + d.rect.width
-                    } else {
-                        d.rect.x
-                    },
-                    if d.edge[1] {
-                        d.rect.y + d.rect.height
-                    } else {
-                        d.rect.y
-                    },
-                ]
-            };
-            let moving = if new {
-                p
-            } else {
-                [
-                    (if d.edge[0] {
-                        d.rect.x
-                    } else {
-                        d.rect.x + d.rect.width
-                    }) + p[0]
-                        - d.point[0],
-                    (if d.edge[1] {
-                        d.rect.y
-                    } else {
-                        d.rect.y + d.rect.height
-                    }) + p[1]
-                        - d.point[1],
-                ]
-            };
+            let eps = if d.kind == DragKind::Expand { 1e-9 } else { 0. };
             for axis in 0..2 {
                 if !sides[axis] {
                     continue;
@@ -706,7 +813,7 @@ impl Selection {
                 } else {
                     self.rect.height
                 };
-                let far = moving[axis] >= opposite[axis];
+                let far = moving[axis] + eps >= opposite[axis];
                 pixel[axis] = clamp(
                     round((first + if far { length } else { 0. } - origin) * scale)
                         - f64::from(u8::from(far)),
@@ -857,8 +964,20 @@ mod tests {
             s.begin(p, 8., false);
             assert_eq!(s.drag.unwrap().kind, DragKind::Expand);
             assert_eq!(s.cursor(p, 8.), expected);
+            // Dragging back inside the pre-click rectangle keeps a resize cursor
+            // rather than flipping to "move".
+            assert_eq!(s.cursor([250., 300.], 8.), expected);
             s.cancel_drag();
         }
+        // Flipping one axis of a corner drag swaps the diagonal cursor to match
+        // the live corner; flipping both axes returns to the original diagonal.
+        s.begin([500., 500.], 8., false);
+        assert_eq!(s.cursor([300., 300.], 8.), "nwse-resize");
+        assert_eq!(s.cursor([300., 150.], 8.), "nesw-resize");
+        assert_eq!(s.cursor([50., 150.], 8.), "nwse-resize");
+        assert_eq!(s.cursor([50., 300.], 8.), "nesw-resize");
+        s.cancel_drag();
+
         assert_eq!(s.cursor([250., 300.], 8.), "move");
         s.begin([250., 200.], 8., false);
         assert_eq!(s.cursor([250., 260.], 8.), "ns-resize");
@@ -867,71 +986,233 @@ mod tests {
         assert_eq!(s.cursor([0., 100.], 8.), "crosshair");
     }
     #[test]
-    fn outside_press_expands_only_the_facing_edges_without_a_magnifier() {
+    fn outside_press_expands_facing_edges_and_drags_freely_with_magnifier() {
         let original = Bounds {
             x: 100.,
             y: 200.,
             width: 300.,
             height: 200.,
         };
-        for (point, expected) in [
-            ([50., 300.], [50., 200., 400., 400.]),
-            ([500., 300.], [100., 200., 501., 400.]),
-            ([200., 100.], [100., 100., 400., 400.]),
-            ([200., 500.], [100., 200., 400., 501.]),
-            ([50., 100.], [50., 100., 400., 400.]),
-            ([500., 100.], [100., 100., 501., 400.]),
-            ([50., 500.], [50., 200., 400., 501.]),
-            ([500., 500.], [100., 200., 501., 501.]),
+        // Output 1 (containing x >= 0) has scale 2.0 (step = 0.5 logical px), so
+        // East/South outside clicks include the exact physical pixel under p.
+        for (point, expected, shrink, shrink_expected, flip, flip_expected) in [
+            (
+                [50., 300.],
+                [50., 200., 400., 400.],
+                [250., 100.],
+                [250., 200., 400., 400.],
+                [500., 550.],
+                [400., 200., 500.5, 400.],
+            ),
+            (
+                [500., 300.],
+                [100., 200., 500.5, 400.],
+                [250., 550.],
+                [100., 200., 250.5, 400.],
+                [50., 100.],
+                [50., 200., 100., 400.],
+            ),
+            (
+                [200., 100.],
+                [100., 100., 400., 400.],
+                [50., 300.],
+                [100., 300., 400., 400.],
+                [550., 500.],
+                [100., 400., 400., 500.5],
+            ),
+            (
+                [200., 500.],
+                [100., 200., 400., 500.5],
+                [550., 300.],
+                [100., 200., 400., 300.5],
+                [50., 100.],
+                [100., 100., 400., 200.],
+            ),
+            (
+                [50., 100.],
+                [50., 100., 400., 400.],
+                [250., 300.],
+                [250., 300., 400., 400.],
+                [500., 500.],
+                [400., 400., 500.5, 500.5],
+            ),
+            (
+                [500., 100.],
+                [100., 100., 500.5, 400.],
+                [250., 300.],
+                [100., 300., 250.5, 400.],
+                [50., 500.],
+                [50., 400., 100., 500.5],
+            ),
+            (
+                [50., 500.],
+                [50., 200., 400., 500.5],
+                [250., 300.],
+                [250., 200., 400., 300.5],
+                [500., 100.],
+                [400., 100., 500.5, 200.],
+            ),
+            (
+                [500., 500.],
+                [100., 200., 500.5, 500.5],
+                [250., 300.],
+                [100., 200., 250.5, 300.5],
+                [50., 100.],
+                [50., 100., 100., 200.],
+            ),
         ] {
             let mut s = selection();
             s.rect = original;
             s.selected = true;
             s.begin(point, 8., false);
             assert_eq!(s.drag.unwrap().kind, DragKind::Expand);
-            assert!(!s.show_lens());
+            assert!(s.show_lens());
             assert_eq!(
                 [
                     s.rect.x,
                     s.rect.y,
                     s.rect.x + s.rect.width,
-                    s.rect.y + s.rect.height
+                    s.rect.y + s.rect.height,
                 ],
                 expected
             );
-            s.motion([80., 300.]);
+            s.motion(shrink);
+            assert!(s.show_lens());
             assert_eq!(
-                s.rect,
-                Bounds {
-                    x: 80.,
-                    width: 320.,
-                    ..original
-                }
+                [
+                    s.rect.x,
+                    s.rect.y,
+                    s.rect.x + s.rect.width,
+                    s.rect.y + s.rect.height,
+                ],
+                shrink_expected
             );
-            s.motion([200., 300.]);
-            assert_eq!(s.rect, original);
+            s.motion(flip);
+            assert!(s.show_lens());
+            assert_eq!(
+                [
+                    s.rect.x,
+                    s.rect.y,
+                    s.rect.x + s.rect.width,
+                    s.rect.y + s.rect.height,
+                ],
+                flip_expected
+            );
             s.cancel_drag();
             assert_eq!(s.rect, original);
             assert!(s.selected && !s.show_lens());
         }
+        // West-only press reaches exposed monitor boundaries on either side of
+        // the anchored East edge without modifying Y.
         let mut s = selection();
         s.rect = original;
         s.selected = true;
         s.begin([-1279., 300.], 8., false);
+        assert_eq!(s.rect.x, -1280.);
+        assert_eq!(s.rect.x + s.rect.width, 400.);
+        assert_eq!(s.rect.y, 200.);
+        assert_eq!(s.rect.height, 200.);
+        assert!(s.show_lens());
         s.motion([1919.5, 979.5]);
         s.end();
         assert_eq!(
             s.rect,
             Bounds {
-                x: 100.,
+                x: 400.,
                 y: 200.,
-                width: 1820.,
-                height: 780.
+                width: 1520.,
+                height: 200.,
             }
         );
         assert!(!s.show_lens());
+
+        // Dragging an outside-expanded edge all the way to a monitor limit that
+        // matches the anchor still produces a non-empty 1-pixel strip.
+        s.begin([-50., 300.], 8., false);
+        s.motion([1919.5, 300.]);
+        assert_eq!(
+            s.rect,
+            Bounds {
+                x: 1919.5,
+                y: 200.,
+                width: 0.5,
+                height: 200.,
+            }
+        );
+        s.cancel_drag();
+
+        // Mixed-DPI drag from a 1x output preserves half-pixel coordinates on
+        // untouched/anchored edges on the 2x output.
+        s.rect = Bounds {
+            x: 100.5,
+            y: 200.5,
+            width: 300.,
+            height: 200.,
+        };
+        s.begin([-50., 300.], 8., false);
+        assert_eq!(s.rect.x, -50.);
+        assert_eq!(s.rect.x + s.rect.width, 400.5);
+        assert_eq!(s.rect.y, 200.5);
+        assert_eq!(s.rect.height, 200.);
+        s.end();
+
         s.begin([-500., 300.], 8., true);
         assert_eq!(s.drag.unwrap().kind, DragKind::New);
+    }
+    #[test]
+    fn outside_expand_lens_pixel_tracks_active_edge_across_anchor() {
+        let mut s = Selection::new(
+            vec![Output {
+                rect: Bounds {
+                    x: 0.,
+                    y: 0.,
+                    width: 1920.,
+                    height: 1080.,
+                },
+                scale: 1.,
+            }],
+            vec![],
+            Some(Bounds {
+                x: 100.,
+                y: 200.,
+                width: 300.,
+                height: 200.,
+            }),
+        )
+        .unwrap();
+        // Press below bottom edge and drag up past the original bottom edge,
+        // through the top anchor, and above it.
+        s.begin([250., 500.], 8., false);
+        assert!(s.show_lens());
+        assert_eq!(s.rect.y, 200.);
+        assert_eq!(s.rect.height, 301.);
+        assert_eq!(s.lens_pixel([1920, 1080]), Some([250, 500]));
+        let lr = s.lens_rect([1920, 1080], [250, 500]);
+        assert_eq!(lr.y + lr.height, 7.);
+
+        s.motion([250., 300.]);
+        assert_eq!(s.rect.y, 200.);
+        assert_eq!(s.rect.height, 101.);
+        assert_eq!(s.lens_pixel([1920, 1080]), Some([250, 300]));
+
+        s.motion([250., 200.]);
+        assert_eq!(s.rect.y, 200.);
+        assert_eq!(s.rect.height, 1.);
+        assert_eq!(s.lens_pixel([1920, 1080]), Some([250, 200]));
+
+        s.motion([250., 199.]);
+        assert_eq!(s.rect.y, 199.);
+        assert_eq!(s.rect.height, 1.);
+        assert_eq!(s.lens_pixel([1920, 1080]), Some([250, 199]));
+        let lr = s.lens_rect([1920, 1080], [250, 199]);
+        assert_eq!(lr.y, 6.);
+
+        s.motion([250., 120.]);
+        assert_eq!(s.rect.y, 120.);
+        assert_eq!(s.rect.height, 80.);
+        assert_eq!(s.lens_pixel([1920, 1080]), Some([250, 120]));
+        s.end();
+        assert!(s.show_lens_in_select());
     }
     #[test]
     fn exposed_edges_reach_exclusive_bounds_without_snapping_internal_monitor_seams() {
@@ -1042,11 +1323,19 @@ mod tests {
         assert_eq!(s.rect.y, 101.5);
         s.end();
 
-        // Expanding outside a HiDPI selection preserves existing half-pixel edges.
+        // Expanding outside a HiDPI selection preserves existing half-pixel edges,
+        // includes the exact physical pixel under the pointer, and shows the lens.
         s.begin([500., 175.], 8., false);
         assert_eq!(s.drag.unwrap().kind, DragKind::Expand);
+        assert!(s.show_lens());
         assert_eq!(s.rect.x, 100.5);
         assert_eq!(s.rect.y, 101.5);
+        assert_eq!(s.rect.x + s.rect.width, 500.5);
+        assert_eq!(s.lens_pixel([2880, 1800]), Some([1000, 350]));
+        s.motion([200.5, 175.]);
+        assert_eq!(s.rect.x, 100.5);
+        assert_eq!(s.rect.x + s.rect.width, 201.);
+        assert_eq!(s.lens_pixel([2880, 1800]), Some([401, 350]));
         s.cancel_drag();
 
         // force_new starts a fresh selection even when pressed directly on a resize edge.

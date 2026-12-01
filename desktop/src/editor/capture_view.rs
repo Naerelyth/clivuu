@@ -657,6 +657,8 @@ impl CaptureDocument {
                 self.editor.dispatch(Action::Deselect);
                 let margin = capture_draw::resize_margin(&self.style.borrow(), 8.);
                 self.selection.borrow_mut().begin(*point, margin, false);
+                let cursor = self.selection.borrow().cursor(*point, margin);
+                scene.set_named_cursor(Some(cursor));
                 self.refresh();
                 true
             }
@@ -1045,6 +1047,9 @@ impl View {
         let output = selection.outputs[selection.output_at(selection.rect.center())].rect;
         let owner = output.center();
         let owns_controls = self.viewport.contains(owner, 0.);
+        if selection.drag.is_some() {
+            self.pointer_over_ui.set(false);
+        }
         if selection.drag.is_none() || ocr_active {
             self.editor.toolbar().set_ocr_active(ocr_active);
             if owns_controls {

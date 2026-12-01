@@ -19,7 +19,7 @@ Standard screenshot capture grabs a desktop frame, freezes it inside Clivuu's fu
 Once the overlay opens:
 
 - **Freehand region**: click and drag across any screen area.
-- **Expand existing selection**: in Cursor mode (`Ctrl+1`), clicking outside an existing selection box extends the closest edges to the pointer.
+- **Expand & resize from outside**: in Cursor mode (`Ctrl+1`), clicking outside an existing selection box extends the facing edge(s) to the pointer, and continuing to hold and drag resizes freely (including shrinking past the pre-click edge or flipping across the anchored opposite edge) with the magnifier active.
 - **Scroll wheel window/screen cycle**: scrolling the wheel before dragging cycles through candidate window rects and monitor boundaries under the pointer (window detection queries `hyprctl` on Hyprland and `niri msg` on niri; other compositors present monitor boundaries unless started via `--window`).
 - **Screen / desktop toggle (`Ctrl+A`)**: toggles selection between the active monitor and the combined full desktop bounding box.
 - **Last region (`R`) & region history (`Page Up` / `Page Down`)**: `R` restores the most recent capture rectangle; `Page Up` and `Page Down` cycle through saved region rectangles.
