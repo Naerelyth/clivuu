@@ -17,7 +17,11 @@ export async function saveChooser(destination = null) {
     if (!dialog) throw new Error('System save chooser did not appear');
     if (dialog.get_client_type() !== Meta.WindowClientType.WAYLAND)
         throw new Error('Save chooser must use native Wayland, including XWayland pin service');
-    dialog.activate(global.get_current_time()); await pause(400);
+    for (let i = 0; i < 40 && !dialog.has_focus(); i++) {
+        dialog.activate(global.get_current_time());
+        await pause(100);
+    }
+    await pause(300);
     const keyboard = Clutter.get_default_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
     await pause(400);
     // Native Wayland routes input after a seat enter, not merely an X11-style

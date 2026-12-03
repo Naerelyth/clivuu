@@ -1,5 +1,6 @@
 //! Static Screenshot portal acquisition. This module never opens a ScreenCast
-//! session or PipeWire remote and never mutates/deletes the portal's image.
+//! session or PipeWire remote and removes the portal's transient screenshot
+//! file once its bytes have been read into memory.
 use crate::infrastructure::tasks::{TaskError, TaskPool};
 use crate::platform::portal::{self, Results};
 use clivuu_core::{i18n::t, image::RgbaImage, image_ops};
@@ -164,19 +165,30 @@ impl Screenshot {
             return Err(t("The system returned no image"));
         }
         if let Some(path) = file.path() {
+            let portal_file = PortalFile::new(path);
             let task = pool
                 .submit(move |token| {
+                    // Own the guard inside the job so submission failure,
+                    // pre-run cancellation, I/O errors, oversize files, and
+                    // decode failures all clean up the portal's file.
+                    let mut portal_file = portal_file;
                     token.check()?;
-                    let f =
-                        std::fs::File::open(&path).map_err(|e| TaskError::Failed(e.to_string()))?;
-                    let hint = f
-                        .metadata()
-                        .map(|m| m.len().min(image_ops::MAX_BYTES) as usize)
-                        .unwrap_or(0);
-                    let mut bytes = Vec::with_capacity(hint);
-                    f.take(image_ops::MAX_BYTES + 1)
-                        .read_to_end(&mut bytes)
-                        .map_err(|e| TaskError::Failed(e.to_string()))?;
+                    let bytes = {
+                        let f = std::fs::File::open(portal_file.path())
+                            .map_err(|e| TaskError::Failed(e.to_string()))?;
+                        let hint = f
+                            .metadata()
+                            .map(|m| m.len().min(image_ops::MAX_BYTES) as usize)
+                            .unwrap_or(0);
+                        let mut bytes = Vec::with_capacity(hint);
+                        f.take(image_ops::MAX_BYTES + 1)
+                            .read_to_end(&mut bytes)
+                            .map_err(|e| TaskError::Failed(e.to_string()))?;
+                        bytes
+                    };
+                    // Delete immediately once bytes are read and the fd is closed,
+                    // before spending CPU time decoding the PNG.
+                    portal_file.cleanup();
                     if bytes.len() as u64 > image_ops::MAX_BYTES {
                         return Err(TaskError::Failed(t("The image file exceeds 64 MiB")));
                     }
@@ -192,11 +204,13 @@ impl Screenshot {
                 .map_err(|_| t("Operation cancelled"))?
                 .map_err(|error| error.to_string());
         }
+        let mut portal_file = GioPortalFile::new(file);
         gio::CancellableFuture::new(
             async {
                 // Read in chunks with an actual byte limit: a size query alone can
                 // race a growing file, and load_contents allocates without a bound.
-                let stream = file
+                let stream = portal_file
+                    .file()
                     .read_future(glib::Priority::DEFAULT)
                     .await
                     .map_err(|e| e.to_string())?;
@@ -210,6 +224,8 @@ impl Screenshot {
                         break;
                     }
                     if bytes.len() as u64 + block.len() as u64 > image_ops::MAX_BYTES {
+                        let _ = stream.close_future(glib::Priority::DEFAULT).await;
+                        portal_file.cleanup_async().await;
                         return Err(t("The image file exceeds 64 MiB"));
                     }
                     bytes.extend_from_slice(&block);
@@ -218,6 +234,7 @@ impl Screenshot {
                     .close_future(glib::Priority::DEFAULT)
                     .await
                     .map_err(|e| e.to_string())?;
+                portal_file.cleanup_async().await;
                 let task = pool
                     .submit(move |token| {
                         token.check()?;
@@ -233,6 +250,86 @@ impl Screenshot {
         )
         .await
         .map_err(|_| t("Operation cancelled"))?
+    }
+}
+
+/// Remove the transient regular file materialized by `org.freedesktop.portal.Screenshot`
+/// (such as `~/Pictures/Screenshot[-N].png` on GNOME). Never follows symlinks or removes
+/// directories, and ignores cleanup errors (for example read-only document-portal views
+/// or backends that unlink their own temporary files).
+fn remove_portal_file(path: &std::path::Path) {
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+struct PortalFile(Option<std::path::PathBuf>);
+impl PortalFile {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self(Some(path))
+    }
+    fn path(&self) -> &std::path::Path {
+        self.0
+            .as_deref()
+            .expect("portal file path active before cleanup")
+    }
+    fn cleanup(&mut self) {
+        if let Some(path) = self.0.take() {
+            remove_portal_file(&path);
+        }
+    }
+}
+impl Drop for PortalFile {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+struct GioPortalFile(Option<gio::File>);
+impl GioPortalFile {
+    fn new(file: gio::File) -> Self {
+        Self(Some(file))
+    }
+    fn file(&self) -> &gio::File {
+        self.0
+            .as_ref()
+            .expect("portal gio::File active before cleanup")
+    }
+    async fn cleanup_async(&mut self) {
+        if let Some(file) = self.0.take()
+            && file
+                .query_info_future(
+                    gio::FILE_ATTRIBUTE_STANDARD_TYPE,
+                    gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                    glib::Priority::DEFAULT,
+                )
+                .await
+                .is_ok_and(|info| info.file_type() == gio::FileType::Regular)
+        {
+            let _ = file.delete_future(glib::Priority::DEFAULT).await;
+        }
+    }
+}
+impl Drop for GioPortalFile {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take() {
+            let target = file.clone();
+            file.query_info_async(
+                gio::FILE_ATTRIBUTE_STANDARD_TYPE,
+                gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+                glib::Priority::DEFAULT,
+                gio::Cancellable::NONE,
+                move |info| {
+                    if info.is_ok_and(|info| info.file_type() == gio::FileType::Regular) {
+                        target.delete_async(
+                            glib::Priority::DEFAULT,
+                            gio::Cancellable::NONE,
+                            |_| {},
+                        );
+                    }
+                },
+            );
+        }
     }
 }
 

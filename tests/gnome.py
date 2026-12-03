@@ -32,6 +32,9 @@ def clean_session():
         for name in ['data','config','cache','runtime','home']:shutil.rmtree(directory/name,ignore_errors=True)
 atexit.register(clean_session)
 for name in ['data','config','cache','runtime','home']:(directory/name).mkdir(mode=0o700)
+if mode == 'rust-service':
+    (directory/'home/Pictures').mkdir(mode=0o700)
+    (directory/'config/user-dirs.dirs').write_text('XDG_PICTURES_DIR="$HOME/Pictures"\n')
 # Only distribution media configs are read. Test WirePlumber has no physical
 # audio, Bluetooth or camera discovery, even though the system bus is visible.
 for service in ['pipewire','wireplumber']:

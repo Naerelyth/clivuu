@@ -206,7 +206,6 @@ fn portal_early_response_cancel_and_static_screenshot_validation() {
                     clivuu_core::image::Rgba([37, 89, 151, 203]),
                 );
                 clivuu_core::image_ops::save(&original, source.to_str().unwrap()).unwrap();
-                let source_bytes = std::fs::read(&source).unwrap();
                 let uri = Rc::new(RefCell::new(gio::File::for_path(&source).uri().to_string()));
                 let calls = Rc::new(Cell::new(0));
                 let xml = gio::DBusNodeInfo::for_xml(
@@ -268,7 +267,7 @@ fn portal_early_response_cancel_and_static_screenshot_validation() {
                 let pool = TaskPool::new(1, 2).unwrap();
                 let pixels = screenshot.capture(&pool, &cancel).await.unwrap();
                 assert_eq!(*pixels, original);
-                assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+                assert!(!source.exists());
 
                 let before = calls.get();
                 let stopped = gio::Cancellable::new();
@@ -283,6 +282,7 @@ fn portal_early_response_cancel_and_static_screenshot_validation() {
                 std::fs::write(&invalid, b"not an image").unwrap();
                 *uri.borrow_mut() = gio::File::for_path(&invalid).uri().to_string();
                 assert!(screenshot.capture(&pool, &cancel).await.is_err());
+                assert!(!invalid.exists());
 
                 let large = directory.join("large.png");
                 std::fs::File::create(&large)
@@ -291,12 +291,17 @@ fn portal_early_response_cancel_and_static_screenshot_validation() {
                     .unwrap();
                 *uri.borrow_mut() = gio::File::for_path(&large).uri().to_string();
                 assert!(screenshot.capture(&pool, &cancel).await.is_err());
+                assert!(!large.exists());
+
+                let preserved = directory.join("preserved.png");
+                clivuu_core::image_ops::save(&original, preserved.to_str().unwrap()).unwrap();
+                let link = directory.join("symlink.png");
+                std::os::unix::fs::symlink(&preserved, &link).unwrap();
+                *uri.borrow_mut() = gio::File::for_path(&link).uri().to_string();
+                assert_eq!(*screenshot.capture(&pool, &cancel).await.unwrap(), original);
+                assert!(link.symlink_metadata().is_ok());
                 assert_eq!(
-                    std::fs::metadata(&large).unwrap().len(),
-                    clivuu_core::image_ops::MAX_BYTES + 1
-                );
-                assert_eq!(
-                    clivuu_core::image_ops::load(source.to_str().unwrap()).unwrap(),
+                    clivuu_core::image_ops::load(preserved.to_str().unwrap()).unwrap(),
                     original
                 );
 

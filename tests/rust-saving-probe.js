@@ -51,6 +51,8 @@ export async function probe(observer){
   check('video uses exactly the same naming grammar as image',/\/\d{4}\/\d{2}\/media_.*_[0-9a-f-]{36}_\d{10}_\d{13}\.mp4$/.test(stopped.path)&&started.path===stopped.path);
   const media=JSON.parse(await run(['ffprobe','-v','error','-show_entries','stream=width,height','-of','json',stopped.path]));
   check('video primary is complete with selected dimensions',media.streams[0].width===400&&media.streams[0].height===250);
+  const strayShots=dir=>{const file=Gio.File.new_for_path(dir);if(!file.query_exists(null))return [];const names=[];const e=file.enumerate_children('standard::name',Gio.FileQueryInfoFlags.NONE,null);let info;while((info=e.next_file(null)))if(/^Screenshot(-\d+)?\.png$/.test(info.get_name()))names.push(info.get_name());e.close(null);return names;};
+  check('static captures leave no portal Screenshot files in HOME or Pictures',strayShots(GLib.get_home_dir()).length===0&&strayShots(`${GLib.get_home_dir()}/Pictures`).length===0);
   pending=snip('file-dialog');pending.catch(()=>{});
   let saveWindow;
   await wait(()=>saveWindow=global.get_window_actors().map(a=>a.meta_window).find(w=>w.get_title()==='Save screenshot'));

@@ -49,6 +49,10 @@ export async function probe(observer){
   let translated=false;try{await execute({command:'snip',output:123});}catch(e){translated=e.message.includes('无效');}
   check('configured language replaces an earlier protocol error locale',translated);
   await run([observer._workerPath(),'config','set','language','en']);
+  const homeDir=GLib.get_home_dir(),picturesDir=GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)||GLib.build_filenamev([homeDir,'Pictures']);
+  const existingShot=GLib.build_filenamev([picturesDir,'Screenshot.png']),existingSentinel='existing-user-screenshot';
+  GLib.file_set_contents(existingShot,existingSentinel);
+  const strayShots=dir=>{const names=[];const e=Gio.File.new_for_path(dir).enumerate_children('standard::name',Gio.FileQueryInfoFlags.NONE,null);let info;while((info=e.next_file(null)))if(/^Screenshot(-\d+)?\.png$/.test(info.get_name()))names.push(info.get_name());e.close(null);return names.sort();};
   const baseline=handles,full=`${directory}/rust-service-full.png`;
   const fullResult=await authorizeScreenshot(()=>execute({command:'snip',mode:'full',output:full}));
   const captured=image(full);check('native full screenshot uses the real authorized static portal',captured.width===global.stage.width&&captured.height===global.stage.height&&fullResult.path===full);
@@ -116,6 +120,8 @@ export async function probe(observer){
   keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Shift_L,Clutter.KeyState.PRESSED);await key(Clutter.KEY_O);keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Shift_L,Clutter.KeyState.RELEASED);
   const quickRecognized=await quickOcr;
   check('Shift+O quick-copy OCR copies text and closes immediately',quickRecognized.text.includes('Clivuu')&&overlays().length===0&&!(await execute({command:'status'})).busy);
+  const pictureShots=strayShots(picturesDir),homeShots=strayShots(homeDir),sentinelAfter=new TextDecoder().decode(GLib.file_get_contents(existingShot)[1]);
+  check('static portal captures leave no fullscreen Screenshot files in Pictures or HOME and preserve pre-existing files',pictureShots.length===1&&pictureShots[0]==='Screenshot.png'&&sentinelAfter===existingSentinel&&homeShots.length===0);
   await execute({command:'exit'});
  }catch(e){try{GLib.file_set_contents(`${directory}/failure-xfocus.txt`,await run(['python3','-c','import ctypes; x=ctypes.CDLL("libX11.so.6"); x.XOpenDisplay.restype=ctypes.c_void_p; x.XGetInputFocus.argtypes=[ctypes.c_void_p,ctypes.POINTER(ctypes.c_ulong),ctypes.POINTER(ctypes.c_int)]; d=x.XOpenDisplay(None); w=ctypes.c_ulong(); r=ctypes.c_int(); x.XGetInputFocus(d,ctypes.byref(w),ctypes.byref(r)); print(w.value,r.value)']));}catch{}try{GLib.file_set_contents(`${directory}/failure-native.json`,JSON.stringify(await execute({command:'status'})));}catch{}GLib.file_set_contents(`${directory}/failure-context.json`,JSON.stringify({stage:global.stage.get_key_focus()?.toString(),modal:Main.modalCount,mute:global.display._muteInput,focus:global.display.focus_window?.get_title(),windows:global.get_window_actors().map(a=>({title:a.meta_window.get_title(),type:a.meta_window.get_window_type()}))}));results.push({name:'native service exception',passed:false,error:`${e.message}\n${e.stack}`});const stream=Gio.File.new_for_path(`${directory}/rust-service-failure.png`).replace(null,false,Gio.FileCreateFlags.PRIVATE,null);await new Shell.Screenshot().screenshot_area(0,0,1280,800,stream);stream.close(null);}
  finally{legacy?.unexport();if(signal)global.backend.get_remote_access_controller().disconnect(signal);child?.force_exit();fixture?.force_exit();GLib.file_set_contents(`${directory}/results.json`,JSON.stringify(results));}

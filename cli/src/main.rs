@@ -439,6 +439,71 @@ fn validate_portal_destination(request: &Value) -> Result<&str> {
     Ok(destination)
 }
 
+fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn file_uri_to_local_path(uri: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let rest = uri.strip_prefix("file://")?;
+    let (host, encoded_path) = rest.split_once('/')?;
+    if (!host.is_empty() && !host.eq_ignore_ascii_case("localhost"))
+        || encoded_path.contains(['?', '#'])
+    {
+        return None;
+    }
+    let raw = encoded_path.as_bytes();
+    let mut decoded = Vec::with_capacity(raw.len() + 1);
+    decoded.push(b'/');
+    let mut i = 0;
+    while i < raw.len() {
+        let byte = if raw[i] == b'%' {
+            if i + 2 >= raw.len() {
+                return None;
+            }
+            let hi = decode_hex_nibble(raw[i + 1])?;
+            let lo = decode_hex_nibble(raw[i + 2])?;
+            i += 3;
+            (hi << 4) | lo
+        } else {
+            let b = raw[i];
+            i += 1;
+            b
+        };
+        if byte == 0 {
+            return None;
+        }
+        decoded.push(byte);
+    }
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(
+        decoded,
+    )))
+}
+
+struct PortalFileGuard(Option<std::path::PathBuf>);
+impl PortalFileGuard {
+    fn from_uri(uri: &str) -> Self {
+        Self(file_uri_to_local_path(uri))
+    }
+    fn cleanup(&mut self) {
+        if let Some(path) = self.0.take()
+            && fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file())
+        {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+impl Drop for PortalFileGuard {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
 fn portal(request: &Value) -> Result<()> {
     use clivuu_core::image::export::{self, Source};
     use std::{
@@ -502,7 +567,12 @@ fn portal(request: &Value) -> Result<()> {
         .ok_or(t("The system returned no image"))?;
     // GIO resolves escaped file URIs without string slicing or shell expansion.
     let uri = <&str>::try_from(uri)?;
+    let mut portal_file = PortalFileGuard::from_uri(uri);
     let result = Command::new("gio").args(["cat", uri]).output()?;
+    // Remove the portal's transient screenshot file (e.g. ~/Pictures/Screenshot.png
+    // on GNOME) before opening the destination so even `-o ~/Pictures/Screenshot.png`
+    // succeeds and no extra fullscreen screenshot is left behind.
+    portal_file.cleanup();
     if !result.status.success() {
         return Err(t("Failed to save the system screenshot").into());
     }
@@ -772,6 +842,62 @@ mod tests {
             validate_portal_destination(&json!({ "output": fresh })).unwrap(),
             fresh.to_str().unwrap()
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn portal_uri_cleanup_removes_only_local_regular_files() {
+        assert_eq!(
+            file_uri_to_local_path("file:///home/moon/Pictures/Screenshot.png"),
+            Some(std::path::PathBuf::from(
+                "/home/moon/Pictures/Screenshot.png"
+            ))
+        );
+        assert_eq!(
+            file_uri_to_local_path("file://localhost/tmp/My%20Shot%20%E6%88%AA%E5%9B%BE.png"),
+            Some(std::path::PathBuf::from("/tmp/My Shot 截图.png"))
+        );
+        assert_eq!(
+            file_uri_to_local_path("file://remote.example/tmp/shot.png"),
+            None
+        );
+        assert_eq!(
+            file_uri_to_local_path("https://example.invalid/a.png"),
+            None
+        );
+        assert_eq!(file_uri_to_local_path("file:///tmp/a.png?query=1"), None);
+        assert_eq!(file_uri_to_local_path("file:///tmp/a%00b.png"), None);
+        assert_eq!(file_uri_to_local_path("file:///tmp/bad%2"), None);
+
+        let dir = env::temp_dir().join(format!("clivuu-portal-cleanup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let regular = dir.join("Screenshot.png");
+        fs::write(&regular, b"png").unwrap();
+        {
+            let _guard = PortalFileGuard::from_uri(&format!("file://{}", regular.display()));
+        }
+        assert!(!regular.exists(), "regular portal file must be removed");
+
+        let target = dir.join("keep.png");
+        fs::write(&target, b"keep").unwrap();
+        let link = dir.join("link.png");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        {
+            let _guard = PortalFileGuard::from_uri(&format!("file://{}", link.display()));
+        }
+        assert!(
+            link.symlink_metadata().is_ok(),
+            "symlink must remain intact"
+        );
+        assert!(target.exists(), "symlink target must remain intact");
+
+        {
+            let _guard = PortalFileGuard::from_uri(&format!("file://{}", dir.display()));
+        }
+        assert!(dir.is_dir(), "directory must remain intact");
+
         fs::remove_dir_all(dir).unwrap();
     }
 
