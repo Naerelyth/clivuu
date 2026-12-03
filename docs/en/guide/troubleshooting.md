@@ -23,7 +23,7 @@ Use `clivuu status` first when diagnosing unexpected behavior. It prints desktop
 
 ## Recording or Scrolling Shows a Sharing Indicator
 
-On Wayland desktops, scrolling capture, screen recording, `--window` capture, and `capture-cursor=true` screenshots use `xdg-desktop-portal` `ScreenCast` (on GNOME, `clivuu snip --window` and scrolling/recording interact with `org.gnome.Mutter.ScreenCast` directly without falling back to full-screen capture). Your compositor or shell controls the top-bar/tray sharing indicator and native source picker dialog. Standard `clivuu snip` with cursor capture off uses static `Screenshot` instead of a stream.
+On Wayland desktops, scrolling capture, screen recording, `--window` capture, and `capture-cursor=true` screenshots on compositors without native Wayland SHM screen-copy (`ext-image-copy-capture-v1` / `wlr-screencopy`) use `ScreenCast` (on GNOME, `org.gnome.Mutter.ScreenCast` marks streams with `is-recording` and closes one-frame cursor streams immediately before opening the overlay so no lingering screen-sharing pill remains). Your compositor or shell controls active recording/sharing indicators and native source picker dialogs. Standard `clivuu snip` with cursor capture off uses static `Screenshot` instead of a stream.
 
 ## GNOME Pin Keyboard Focus or Panel Behavior
 

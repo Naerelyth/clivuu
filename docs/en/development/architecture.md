@@ -32,7 +32,7 @@ Display surfaces and frame acquisition are resolved independently according to s
 - **X11**: handled by the dedicated X11 adapter.
 
 Acquisition paths:
-- **Standard capture**: uses the noninteractive `Screenshot` portal across desktops (plus `XFixes` cursor compositing on real X11), unless `capture-cursor=true` on Wayland reads one compositor `ScreenCast` frame so cursor and image come from the same frame.
+- **Standard capture**: uses the noninteractive `Screenshot` portal across desktops (plus `XFixes` cursor compositing on real X11); when `capture-cursor=true` on Wayland, captures a direct Wayland SHM frame (`ext-image-copy-capture-v1` / `wlr-screencopy`) where supported or one compositor `ScreenCast` frame elsewhere so cursor and image share the same frame.
 - **Window capture**: opens one system `ScreenCast` window frame on every desktop and closes the stream before annotation begins.
 - **Continuous capture**: `ScreenCast` streams back scrolling capture and recording and display compositor sharing indicators while active.
 

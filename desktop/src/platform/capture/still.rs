@@ -1,6 +1,7 @@
-//! A bounded one-frame ScreenCast capture when a Wayland screenshot needs its
-//! real cursor. The compositor embeds cursor pixels in the same frame; no X11
-//! position, cursor texture or post-capture pointer overlay is involved.
+//! Bounded one-frame Wayland cursor-inclusive capture across Mutter ScreenCast,
+//! native Wayland SHM copy protocols (ext-image-copy-capture-v1 / wlr-screencopy),
+//! and XDG Portal ScreenCast. The compositor embeds cursor pixels in the same
+//! frame; no X11 position, cursor texture or post-capture pointer overlay is involved.
 use super::{frames::Frames, session::Session};
 use crate::infrastructure::tasks::{TaskError, TaskPool};
 use clivuu_core::{
@@ -33,10 +34,26 @@ pub async fn capture(
         .ok_or_else(|| t("Invalid monitor layout"))?
         .limit;
     if crate::platform::env::capabilities().uses_mutter_screencast {
-        capture_mutter(connection, pool, outputs, limit, include_clean, cancel).await
-    } else {
-        capture_portal(connection, pool, outputs, cancel).await
+        return capture_mutter(connection, pool, outputs, limit, include_clean, cancel).await;
     }
+    if let Some(captured) =
+        super::wayland_shm::try_capture(pool, outputs, include_clean, cancel).await?
+    {
+        return Ok(captured);
+    }
+    capture_portal(connection, pool, outputs, cancel).await
+}
+
+pub(super) async fn teardown_streams(
+    readers: Vec<Arc<Frames>>,
+    session: &Session,
+    pool: &Rc<TaskPool>,
+) {
+    let stop_futs: Vec<BoxFuture<'_, ()>> = readers
+        .iter()
+        .map(|reader| -> BoxFuture<'_, ()> { Box::pin(reader.stop(pool)) })
+        .collect();
+    join_pair(session.close(), join_all(stop_futs)).await;
 }
 
 async fn capture_mutter(
@@ -51,7 +68,7 @@ async fn capture_mutter(
     // mixed-scale monitors and embedded cursor pixels.
     let session = Session::mutter_pair(connection, cancel, limit, include_clean).await?;
     let mut readers = Vec::new();
-    let result = async {
+    let frames: Result<(Arc<RgbaImage>, Option<Arc<RgbaImage>>), String> = async {
         if session.streams.len() == 2 {
             let (r0, r1) = join_pair(
                 Frames::open(&session, &session.streams[0], pool),
@@ -71,7 +88,7 @@ async fn capture_mutter(
                 .ok_or_else(|| t("The system returned no capture stream"))?;
             readers.push(Frames::open(&session, stream, pool).await?);
         }
-        let (primary, clean) = if readers.len() == 2 {
+        if readers.len() == 2 {
             let clean_cancel = gio::Cancellable::new();
             let linked = clean_cancel.clone();
             let link_id = session
@@ -90,38 +107,36 @@ async fn capture_mutter(
             let clean = clean
                 .ok()
                 .filter(|c| c.dimensions() == primary.dimensions());
-            (primary, clean)
+            Ok((primary, clean))
         } else {
             let primary = readers[0].frame(pool, &session.scope.token).await?;
-            (primary, None)
-        };
-        let task = pool
-            .submit(move |token| {
-                token.check()?;
-                let mut out = compose(vec![(limit, primary)])?;
-                out.without_cursor = clean;
-                Ok(out)
-            })
-            .map_err(|e| e.to_string())?;
-        gio::CancellableFuture::new(task.result(), cancel.clone())
-            .await
-            .map_err(|_| t("Operation cancelled"))?
-            .map_err(|e| e.to_string())
+            Ok((primary, None))
+        }
     }
     .await;
-    for reader in readers {
-        reader.stop(pool).await;
-    }
-    session.close().await;
+    // Release the compositor ScreenCast session and PipeWire readers immediately
+    // before running worker composition so system indicators vanish without delay.
+    teardown_streams(readers, &session, pool).await;
     if cancel.is_cancelled() {
         return Err(t("Operation cancelled"));
     }
-    result.map(|mut captured| {
-        // One GNOME RecordArea stream covers the virtual desktop; retain its
-        // individual monitors for selection/Tab cycling and mixed-DPI hints.
-        captured.outputs = outputs.to_vec();
-        captured
-    })
+    let (primary, clean) = frames?;
+    let task = pool
+        .submit(move |token| {
+            token.check()?;
+            let mut out = compose(vec![(limit, primary)])?;
+            out.without_cursor = clean;
+            Ok(out)
+        })
+        .map_err(|e| e.to_string())?;
+    let mut captured = gio::CancellableFuture::new(task.result(), cancel.clone())
+        .await
+        .map_err(|_| t("Operation cancelled"))?
+        .map_err(|e| e.to_string())?;
+    // One GNOME RecordArea stream covers the virtual desktop; retain its
+    // individual monitors for selection/Tab cycling and mixed-DPI hints.
+    captured.outputs = outputs.to_vec();
+    Ok(captured)
 }
 
 async fn capture_portal(
@@ -134,7 +149,7 @@ async fn capture_portal(
     // This requests screen capture only, never RemoteDesktop input access.
     let session = Session::portal(connection, cancel, false, 1, true, true).await?;
     let mut readers = Vec::new();
-    let result = async {
+    let tiles: Result<Vec<(Bounds, Arc<RgbaImage>)>, String> = async {
         let open_futs: Vec<BoxFuture<'_, Result<Arc<Frames>, String>>> = session
             .streams
             .iter()
@@ -172,26 +187,24 @@ async fn capture_portal(
                 .ok_or_else(|| t("The captured image does not match the monitor layout"))?;
             tiles.push((rect, image));
         }
-        let task = pool
-            .submit(move |token| {
-                token.check()?;
-                compose(tiles)
-            })
-            .map_err(|e| e.to_string())?;
-        gio::CancellableFuture::new(task.result(), cancel.clone())
-            .await
-            .map_err(|_| t("Operation cancelled"))?
-            .map_err(|e| e.to_string())
+        Ok(tiles)
     }
     .await;
-    for reader in readers {
-        reader.stop(pool).await;
-    }
-    session.close().await;
+    teardown_streams(readers, &session, pool).await;
     if cancel.is_cancelled() {
         return Err(t("Operation cancelled"));
     }
-    result
+    let tiles = tiles?;
+    let task = pool
+        .submit(move |token| {
+            token.check()?;
+            compose(tiles)
+        })
+        .map_err(|e| e.to_string())?;
+    gio::CancellableFuture::new(task.result(), cancel.clone())
+        .await
+        .map_err(|_| t("Operation cancelled"))?
+        .map_err(|e| e.to_string())
 }
 
 async fn join_pair<A, B>(a: impl Future<Output = A>, b: impl Future<Output = B>) -> (A, B) {
@@ -285,7 +298,7 @@ async fn join_all<'a, T>(mut futs: Vec<BoxFuture<'a, T>>) -> Vec<T> {
     .await
 }
 
-fn compose(tiles: Vec<(Bounds, Arc<RgbaImage>)>) -> Result<Captured, TaskError> {
+pub(super) fn compose(tiles: Vec<(Bounds, Arc<RgbaImage>)>) -> Result<Captured, TaskError> {
     let invalid = || TaskError::Failed(t("The captured image does not match the monitor layout"));
     let mut outputs = Vec::new();
     for (rect, image) in &tiles {

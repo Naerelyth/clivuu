@@ -309,8 +309,9 @@ fn mutter_encloses_fractional_selections_and_single_monitor_portal_fills_missing
                         .register_object(&session_path, &session_iface)
                         .method_call(move |conn, _, _, _, m, args, r| match m {
                             "RecordArea" => {
-                                let (x, y, w, h, _) =
+                                let (x, y, w, h, props) =
                                     args.get::<(i32, i32, i32, i32, Results)>().unwrap();
+                                assert_eq!(props["is-recording"].get::<bool>(), Some(true));
                                 areas.borrow_mut().push((x, y, w, h));
                                 r.return_value(Some(
                                     &(glib::variant::ObjectPath::try_from(s_path.as_str())

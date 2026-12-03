@@ -61,7 +61,7 @@
 ## 采集后端行为
 
 - **普通截图**：所有会话下均非交互调用 `org.freedesktop.portal.Screenshot` 获取静态帧，并在 Clivuu 遮罩层内裁切与渲染。
-- **包含光标截图**：在 `首选项 -> 截屏 -> 行为` 开启 `capture-cursor` 后，Wayland 会话通过 `ScreenCast` 抓取含鼠标光标的单帧并在进入标注前关闭流，X11 会话通过 XFixes 合成光标图像。GNOME Wayland（基于 `org.gnome.Mutter.ScreenCast`）与原生 X11 的交互截屏还会同步保留同源无指针底图，框选后按 `` ` `` 或 `!` 可就地切换真实位置光标的显隐。
+- **包含光标截图**：在 `首选项 -> 截屏 -> 行为` 开启 `capture-cursor` 后，支持原生 Wayland SHM 拷贝协议（`ext-image-copy-capture-v1` / `wlr-screencopy`，如 `niri`、`Hyprland`、`Sway`）的会话直接抓取单帧，其他 Wayland 会话通过 `ScreenCast` 抓取含鼠标光标的单帧并在进入标注前立即关闭流，X11 会话通过 XFixes 合成光标图像。GNOME Wayland、原生 Wayland SHM 合成器与原生 X11 的交互截屏还会同步保留同源无指针底图，框选后按 `` ` `` 或 `!` 可就地切换真实位置光标的显隐。
 - **窗口截图（`--window` / `--active-window`）**：在所有桌面环境下统一调用系统 `ScreenCast` 窗口选择器抓取单帧后关闭视频流，再进入标注界面。
 - **画面保护上限**：单次采集与导出限制最大像素为 `48 MP`（`48,000,000` 像素），单文件编码传输上限 `64 MiB`。
 

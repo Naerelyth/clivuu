@@ -44,7 +44,7 @@ Right-clicking or activating the tray icon opens the service menu:
 On Wayland desktops, screen pixels and optional input injection use standard `xdg-desktop-portal` interfaces:
 
 - **Static capture (`Screenshot` portal)**: used for standard `clivuu snip`. Grant portal screenshot permission once if prompted by your desktop.
-- **Window & cursor capture (`ScreenCast` portal)**: triggered by `clivuu snip --window`, `clivuu snip --active-window`, and Wayland `capture-cursor=true` screenshots; Clivuu reads one compositor frame and closes the stream before entering the annotation overlay.
+- **Window & cursor capture (`ScreenCast` / Wayland SHM)**: `clivuu snip --window` and `--active-window` read one `ScreenCast` frame and close the stream before entering the annotation overlay; Wayland `capture-cursor=true` screenshots capture directly via native Wayland SHM (`ext-image-copy-capture-v1` / `wlr-screencopy`) where supported or read one `ScreenCast` frame and close the stream immediately.
 - **Scrolling & recording**: maintain continuous `ScreenCast` streams and show your desktop's standard screen-sharing indicator while active.
 - **Auto-scroll**: requests `RemoteDesktop` input permission only when auto-scroll is toggled on.
 

@@ -96,8 +96,7 @@ impl RegionSource {
         Ok(())
     }
     pub async fn close(&self, pool: &Rc<TaskPool>) {
-        self.frames.stop(pool).await;
-        self.session.close().await;
+        super::still::teardown_streams(vec![self.frames.clone()], &self.session, pool).await;
     }
     pub async fn image(
         &self,

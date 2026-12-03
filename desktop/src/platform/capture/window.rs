@@ -28,11 +28,12 @@ pub async fn capture(
         }
         let reader = Frames::open(&session, stream, pool).await?;
         let pixels = reader.frame(pool, &session.scope.token).await;
-        reader.stop(pool).await;
+        // Close the compositor ScreenCast session concurrently with local pipeline
+        // teardown so system sharing indicators clear immediately.
+        super::still::teardown_streams(vec![reader], &session, pool).await;
         pixels
     }
     .await;
-    // The permission/session and PipeWire pipeline end before any editor is mapped.
     session.close().await;
     if cancel.is_cancelled() {
         return Err(t("Operation cancelled"));

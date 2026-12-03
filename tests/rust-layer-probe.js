@@ -320,6 +320,20 @@ export async function probe(observer){
   await execute({command:'show-group-manager'});
   let niriMgrWin;await wait(async()=>niriMgrWin=(await msg('windows')).find(w=>['Manage Pin Groups','管理贴图组'].includes(w.title)));
   check('niri Pin Group Manager presents independent canonical Wayland window',niriMgrWin.app_id==='io.github.naerelyth.clivuu');
+
+  await run([cli,'config','set','capture-cursor','true']);
+  const niriCursorFull=`${directory}/niri-cursor-full.png`;
+  const niriFullRes=await execute({command:'snip',mode:'full',output:niriCursorFull});
+  const niriFullImg=GdkPixbuf.Pixbuf.new_from_file(niriCursorFull);
+  check('niri cursor-enabled full capture uses native Wayland SHM without a portal picker',niriFullRes.path===niriCursorFull&&niriFullImg.width===data.width&&niriFullImg.height===data.height);
+  const niriCursorSnip=execute({command:'snip'});niriCursorSnip.catch(()=>{});
+  await wait(layers);
+  await wait(async()=>{const s=await pinStatus();return s.captureCursor?.canToggle===true&&s.captureCursor?.visible===true;});
+  await key(Clutter.KEY_grave);
+  await wait(async()=>(await pinStatus()).captureCursor?.visible===false);
+  await key(Clutter.KEY_Escape);
+  check('niri cursor-enabled interactive capture supports in-place cursor toggle and exits cleanly',(await niriCursorSnip).cancelled&&!await layers());
+  await run([cli,'config','set','capture-cursor','false']);
   await execute({command:'paste',source:'plain',text:'native restart',position:[180,180]});
   await pause(350);const restartBefore=await pinStatus();await run([cli,'restart']);
   await wait(async()=>{try{const s=await pinStatus();return s.ready&&s.pid!==restartBefore.pid;}catch{return false;}});

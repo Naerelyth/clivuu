@@ -44,7 +44,7 @@ Clivuu 将全局热键交由桌面环境或窗口管理器触发，请把系统�
 在 Wayland 会话中，屏幕像素抓取与模拟滚轮输入走标准 `xdg-desktop-portal` 接口：
 
 - **静态截图（`Screenshot` portal）**：普通 `clivuu snip` 使用非交互截图接口，按系统提示授权一次即可。
-- **窗口与包含光标截图（`ScreenCast` portal）**：使用 `clivuu snip --window`、`--active-window`，或启用 Wayland 下的 `capture-cursor=true` 时，Clivuu 通过 `ScreenCast` 读取单帧画面后立即关闭视频流，再进入标注界面。
+- **窗口与包含光标截图（`ScreenCast` / Wayland SHM）**：使用 `clivuu snip --window`、`--active-window` 时通过 `ScreenCast` 读取单帧后立即关闭视频流再进入标注界面；启用 Wayland 下的 `capture-cursor=true` 时，优先通过原生 Wayland SHM（`ext-image-copy-capture-v1` / `wlr-screencopy`）抓取，不支持时通过 `ScreenCast` 读取单帧并立即关闭流。
 - **长截图与录屏**：持续使用 `ScreenCast` 采集流，期间桌面顶栏或托盘会显示系统自带的屏幕共享状态图标。
 - **自动滚动**：仅在开启滚动长截图中的“自动滚动”按钮时请求 `RemoteDesktop` 输入授权。
 

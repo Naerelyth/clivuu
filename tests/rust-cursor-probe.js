@@ -108,10 +108,11 @@ export async function probe(observer){
   check('re-showing captured cursor via ! exports the real compositor cursor at its exact capture position',restored.n>0&&restored.minX<=120*restored.sx+20&&restored.maxX>=120*restored.sx-20&&restored.minY<=120*restored.sy+20&&restored.maxY>=120*restored.sy-20);
 
   const pending=execute({command:'snip'});pending.catch(()=>{});await wait(overlay,'selector after pointer frame');
-  check('pointer capture stops sharing before selection begins',handles.every(h=>h.stopped));
+  const indicatorVisible=()=>Boolean(Main.panel.statusArea.screenSharing?.visible||Main.panel.statusArea.quickSettings?._remoteAccess?._indicator?.visible);
+  check('pointer capture stops sharing and hides top-bar indicators before selection begins',handles.every(h=>h.stopped)&&!indicatorVisible());
   await wait(async()=>(await execute({command:'status'})).captureWindows.some(w=>w.mapped&&w.active),'selector ready for keyboard');
   keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Escape,Clutter.KeyState.PRESSED);keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Escape,Clutter.KeyState.RELEASED);
-  check('pointer capture selector cancels normally',(await pending).cancelled);
+  check('pointer capture selector cancels normally with no lingering orange indicator',(await pending).cancelled&&!indicatorVisible());
   await run([cli,'config','set','capture-cursor','false']);const before=handles.length;await capture('static-after');
   check('turning pointer capture off returns to static Screenshot',handles.length===before);
   await execute({command:'exit'});

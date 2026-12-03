@@ -72,7 +72,13 @@ pub(super) async fn open_modes(
     let mut receivers = Vec::with_capacity(cursor_modes.len());
     let mut subscriptions = Vec::with_capacity(cursor_modes.len());
     for (idx, &mode) in cursor_modes.iter().enumerate() {
-        let properties = Results::from_iter([("cursor-mode".into(), mode.to_variant())]);
+        // Mark streams as recording rather than remote-desktop sharing so GNOME Shell
+        // tracks active handles via RemoteAccessApplet (immediate hide on Stop) instead
+        // of ScreenSharingIndicator's 5-second minimum visibility linger.
+        let properties = Results::from_iter([
+            ("cursor-mode".into(), mode.to_variant()),
+            ("is-recording".into(), true.to_variant()),
+        ]);
         let reply = session
             .call(
                 &session.path,

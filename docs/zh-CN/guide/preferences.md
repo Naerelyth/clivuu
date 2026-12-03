@@ -24,7 +24,7 @@
   - 放大镜内部元素开关（`capture-magnifier-mask`、`capture-magnifier-border`、`capture-magnifier-anchors`）
   - 十字准线（`capture-crosshair`）、关闭对齐辅助线（`capture-disable-guides`）及操作提示栏（`capture-show-tips`）
 - **行为**：
-  - 智能窗口检测（`capture-detect-windows`，Hyprland 与 niri）、隐藏 `1x1` 提示（`capture-hide-1x1`）、捕获光标（`capture-cursor`，在 GNOME Wayland 与原生 X11 交互截屏中可按 `` ` `` 或 `!` 切换显隐）、截图时隐藏已有贴图（`capture-hide-pins`）、历史循环（`capture-history-loop`）、区域历史数（`capture-history-areas`，`0–100`）与内存截图历史数（`capture-history-records`，`0–100`，上限 `128 MiB`）
+  - 智能窗口检测（`capture-detect-windows`，Hyprland 与 niri）、隐藏 `1x1` 提示（`capture-hide-1x1`）、捕获光标（`capture-cursor`，在 GNOME Wayland、原生 Wayland SHM 合成器与原生 X11 交互截屏中可按 `` ` `` 或 `!` 切换显隐）、截图时隐藏已有贴图（`capture-hide-pins`）、历史循环（`capture-history-loop`）、区域历史数（`capture-history-areas`，`0–100`）与内存截图历史数（`capture-history-records`，`0–100`，上限 `128 MiB`）
   - 滚动选项：`保留关键帧上限`（`max-scroll-frames`，`2–200`，默认 `40`）、`自动滚动步进等待（毫秒）`（`scroll-interval`，`300–3000 ms`，默认 `700 ms`）与 `回滚时自动裁剪`（`scroll-auto-crop`，默认 `false`）
 
 ## 贴图（`Pins`）

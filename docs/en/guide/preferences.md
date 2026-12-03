@@ -24,7 +24,7 @@ Split into two sub-sections:
   - Magnifier internal toggles (`capture-magnifier-mask`, `capture-magnifier-border`, `capture-magnifier-anchors`)
   - Crosshair (`capture-crosshair`), alignment guides suppression (`capture-disable-guides`), and hint bar toggle (`capture-show-tips`)
 - **Behavior**:
-  - Smart window detection toggle (`capture-detect-windows`, Hyprland and niri), hide `1x1` helper hints (`capture-hide-1x1`), capture cursor (`capture-cursor`, toggleable with `` ` `` or `!` during interactive capture on GNOME Wayland and X11), hide existing pins during capture (`capture-hide-pins`), loop capture history (`capture-history-loop`), saved region history count (`capture-history-areas`, `0–100`), and in-memory capture history count (`capture-history-records`, `0–100`, `128 MiB` pixel ring buffer)
+  - Smart window detection toggle (`capture-detect-windows`, Hyprland and niri), hide `1x1` helper hints (`capture-hide-1x1`), capture cursor (`capture-cursor`, toggleable with `` ` `` or `!` during interactive capture on GNOME Wayland, native Wayland SHM compositors, and X11), hide existing pins during capture (`capture-hide-pins`), loop capture history (`capture-history-loop`), saved region history count (`capture-history-areas`, `0–100`), and in-memory capture history count (`capture-history-records`, `0–100`, `128 MiB` pixel ring buffer)
   - Scrolling options: `Retained keyframes` (`max-scroll-frames`, `2–200`, default `40`), `Auto-scroll step delay (ms)` (`scroll-interval`, `300–3000 ms`, default `700 ms`), and `Auto-crop on reverse scroll` (`scroll-auto-crop`, default `false`)
 
 ## Pins

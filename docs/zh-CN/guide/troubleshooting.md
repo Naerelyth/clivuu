@@ -23,7 +23,7 @@
 
 ## 录屏或长截图顶部出现共享图标
 
-在 Wayland 会话下，滚动长截图、区域录屏、`--window` 窗口截图以及开启 `capture-cursor=true` 的截图均基于标准 `xdg-desktop-portal` `ScreenCast`（GNOME 下会直接配合 `org.gnome.Mutter.ScreenCast` 且不回退全屏）。系统顶部或托盘显示的共享提示与授权选择器由合成器/桌面控制；普通无光标截图则仅使用一次性的静态 `Screenshot` 接口。
+在 Wayland 会话下，滚动长截图、区域录屏、`--window` 窗口截图以及不支持原生 Wayland SHM 拷贝协议（`ext-image-copy-capture-v1` / `wlr-screencopy`）时的 `capture-cursor=true` 截图基于 `ScreenCast`（GNOME 下配合 `org.gnome.Mutter.ScreenCast` 标记 `is-recording` 并在进入标注前立即关闭单帧流，避免顶栏残留橙色共享指示器）。活动录屏或共享期间的指示图标与授权选择器由合成器/桌面控制；普通无光标截图则仅使用一次性的静态 `Screenshot` 接口。
 
 ## GNOME 下贴图焦点与面板自动隐藏行为
 

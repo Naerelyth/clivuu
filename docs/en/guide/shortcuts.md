@@ -42,7 +42,7 @@ These shortcuts apply inside both interactive screenshot capture and pin toolbar
 | Restore last selection | `R` | Restores previous capture coordinates |
 | Browse region history | `Page Up` / `Page Down` | Steps backward / forward through previous regions |
 | Browse capture frames | `,` / `.` | Steps through recent in-memory captures matching current monitor layout |
-| Show / hide captured cursor | `` ` `` / `!` | Toggles captured pointer visibility during capture when `capture-cursor=true` (GNOME Wayland and X11) |
+| Show / hide captured cursor | `` ` `` / `!` | Toggles captured pointer visibility during capture when `capture-cursor=true` (GNOME Wayland, native Wayland SHM compositors, and X11) |
 | Refresh frozen backdrop | `F5` | Re-acquires static desktop frame keeping selection and edits |
 | Move selection by `1` source px | `Arrow keys` | Moves selection box when Cursor mode is active |
 | Expand / shrink edge by `1` source px | `Ctrl+Arrow` / `Shift+Arrow` | Expands (`Ctrl`) or contracts (`Shift`) the matching edge |

@@ -32,7 +32,7 @@
 - **X11 会话**：由独立 X11 适配模块处理窗口与显示。
 
 采集通道分为三类：
-- **普通截图**：各桌面默认调用非交互 `Screenshot` portal（原生 X11 额外使用 `XFixes` 合成光标）；当 Wayland 下启用 `capture-cursor=true` 时，经 `ScreenCast` 读取单帧合成画面，让光标与屏幕像素来自同一合成帧。
+- **普通截图**：各桌面默认调用非交互 `Screenshot` portal（原生 X11 额外使用 `XFixes` 合成光标）；当 Wayland 下启用 `capture-cursor=true` 时，优先通过原生 Wayland SHM 协议（`ext-image-copy-capture-v1` / `wlr-screencopy`）读取单帧，不支持时经 `ScreenCast` 读取单帧合成画面，让光标与屏幕像素来自同一合成帧。
 - **窗口截图**：各桌面统一打开系统 `ScreenCast` 窗口选择器抓取一帧后，在进入标注前立刻关闭流。
 - **连续采集**：滚动长截图与区域录屏使用持续 `ScreenCast` 采集流，运行期遵循系统屏幕共享指示规范。
 
