@@ -160,6 +160,7 @@ pub fn recognize_blocking(
         .map_err(|e| TaskError::Failed(e.to_string()))?;
 
     crate::infrastructure::process::strip_layer_shell_from_command(&mut command);
+    crate::infrastructure::process::strip_renderer_override_from_command(&mut command);
     command
         .env(
             "CLIVUU_LANGUAGE",

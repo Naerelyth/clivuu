@@ -62,6 +62,11 @@ impl Launch {
         Ok(quote(program))
     }
     fn command(&self) -> Command {
+        self.command_with_renderer_override(
+            std::env::var_os(crate::infrastructure::process::RENDERER_OVERRIDDEN_ENV).is_some(),
+        )
+    }
+    fn command_with_renderer_override(&self, renderer_overridden: bool) -> Command {
         let mut command = Command::new(&self.program);
         // Fresh startup must select its display again, and an updated portable
         // image must publish its own payload rather than inheriting an old cache.
@@ -101,6 +106,10 @@ impl Launch {
             }
         }
         crate::infrastructure::process::strip_layer_shell_from_command(&mut command);
+        crate::infrastructure::process::strip_renderer_override_from_command_if(
+            &mut command,
+            renderer_overridden,
+        );
         command
     }
     /// Called only after GTK shutdown and dropping the old GApplication/bus owner.
@@ -162,9 +171,9 @@ mod tests {
             program: PathBuf::from("/Apps/Clivuu.AppImage"),
             portable: true,
         };
-        let command = launch.command();
-        assert_eq!(command.get_program(), "/Apps/Clivuu.AppImage");
-        assert_eq!(command.get_args().count(), 0);
+        let overridden = launch.command_with_renderer_override(true);
+        assert_eq!(overridden.get_program(), "/Apps/Clivuu.AppImage");
+        assert_eq!(overridden.get_args().count(), 0);
         for name in [
             "CLIVUU_DESKTOP_DIR",
             "CLIVUU_DESKTOP_BINARY",
@@ -178,12 +187,32 @@ mod tests {
             "GST_PLUGIN_SCANNER",
             "GST_REGISTRY",
             "CLIVUU_LAYER_PRELOADED",
+            "CLIVUU_RENDERER_OVERRIDDEN",
+            "CLIVUU_X11_PROBED",
+            "GSK_RENDERER",
             "GDK_BACKEND",
         ] {
             assert!(
-                command
+                overridden
                     .get_envs()
-                    .any(|(key, value)| key == name && value.is_none())
+                    .any(|(key, value)| key == name && value.is_none()),
+                "expected {name} to be removed on restart when renderer was overridden"
+            );
+        }
+
+        let user_explicit = launch.command_with_renderer_override(false);
+        assert!(
+            user_explicit
+                .get_envs()
+                .all(|(key, _)| key != "GSK_RENDERER"),
+            "expected explicit user GSK_RENDERER to be preserved on restart"
+        );
+        for name in ["CLIVUU_RENDERER_OVERRIDDEN", "CLIVUU_X11_PROBED"] {
+            assert!(
+                user_explicit
+                    .get_envs()
+                    .any(|(key, value)| key == name && value.is_none()),
+                "expected {name} to be removed on restart"
             );
         }
     }

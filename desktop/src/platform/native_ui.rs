@@ -14,12 +14,35 @@ pub fn needs_subprocess(display: Option<&gdk::Display>) -> bool {
     backend() == DisplayBackend::Wayland && !display.is_some_and(env::is_gdk_wayland)
 }
 
+fn configure_launcher(
+    launcher: &gio::SubprocessLauncher,
+    target: DisplayBackend,
+    renderer_overridden: bool,
+) {
+    launcher.setenv("GDK_BACKEND", target.as_str(), true);
+    // Regular xdg_toplevels need no layer-shell interposition. Strip the
+    // automatic X11 Vulkan override only when leaving the X11 backend; on real
+    // X11 sessions keep GSK_RENDERER=vulkan so preferences/group-manager avoid
+    // libnvidia-egl-xlib scanout allocation crashes (NVIDIA/egl-x11#48).
+    crate::infrastructure::process::strip_layer_shell_from_launcher(launcher);
+    if target != DisplayBackend::X11 {
+        crate::infrastructure::process::strip_renderer_override_from_launcher_if(
+            launcher,
+            renderer_overridden,
+        );
+    } else {
+        launcher.unsetenv(crate::infrastructure::process::X11_PROBED_ENV);
+    }
+}
+
 /// Configure only the child, before its GTK initialization.
 pub fn launcher(flags: gio::SubprocessFlags) -> gio::SubprocessLauncher {
     let launcher = gio::SubprocessLauncher::new(flags);
-    launcher.setenv("GDK_BACKEND", backend().as_str(), true);
-    // Regular xdg_toplevels need no layer-shell interposition.
-    crate::infrastructure::process::strip_layer_shell_from_launcher(&launcher);
+    configure_launcher(
+        &launcher,
+        backend(),
+        std::env::var_os(crate::infrastructure::process::RENDERER_OVERRIDDEN_ENV).is_some(),
+    );
     launcher
 }
 
@@ -149,4 +172,54 @@ fn endpoint_absent(error: &glib::Error) -> bool {
     ]
     .into_iter()
     .any(|kind| error.matches(kind))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infrastructure::process::{RENDERER_OVERRIDDEN_ENV, X11_PROBED_ENV};
+
+    fn spawn_env(launcher: &gio::SubprocessLauncher) -> String {
+        let child = launcher
+            .spawn(&[
+                OsStr::new("/bin/sh"),
+                OsStr::new("-c"),
+                OsStr::new(
+                    "printf '%s|%s|%s|%s' \"${GDK_BACKEND-}\" \"${GSK_RENDERER-}\" \"${CLIVUU_RENDERER_OVERRIDDEN-}\" \"${CLIVUU_X11_PROBED-}\"",
+                ),
+            ])
+            .unwrap();
+        let (stdout, _) = child
+            .communicate_utf8(None, gio::Cancellable::NONE)
+            .unwrap();
+        stdout.unwrap().to_string()
+    }
+
+    #[test]
+    fn native_ui_launcher_strips_injected_renderer_only_when_leaving_x11() {
+        // Switching to Wayland (e.g. GNOME Wayland spawning Preferences):
+        // drop injected GSK_RENDERER and both internal markers.
+        let wayland_overridden = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_PIPE);
+        wayland_overridden.setenv("GSK_RENDERER", "vulkan", true);
+        wayland_overridden.setenv(RENDERER_OVERRIDDEN_ENV, "1", true);
+        wayland_overridden.setenv(X11_PROBED_ENV, "1", true);
+        configure_launcher(&wayland_overridden, DisplayBackend::Wayland, true);
+        assert_eq!(spawn_env(&wayland_overridden), "wayland|||");
+
+        // Switching to Wayland when user explicitly set GSK_RENDERER: preserve it.
+        let wayland_user = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_PIPE);
+        wayland_user.setenv("GSK_RENDERER", "cairo", true);
+        wayland_user.setenv(X11_PROBED_ENV, "1", true);
+        configure_launcher(&wayland_user, DisplayBackend::Wayland, false);
+        assert_eq!(spawn_env(&wayland_user), "wayland|cairo||");
+
+        // Real X11 session: preserve injected GSK_RENDERER=vulkan (and override
+        // marker for downstream external tools), while still clearing X11_PROBED.
+        let x11_overridden = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDOUT_PIPE);
+        x11_overridden.setenv("GSK_RENDERER", "vulkan", true);
+        x11_overridden.setenv(RENDERER_OVERRIDDEN_ENV, "1", true);
+        x11_overridden.setenv(X11_PROBED_ENV, "1", true);
+        configure_launcher(&x11_overridden, DisplayBackend::X11, true);
+        assert_eq!(spawn_env(&x11_overridden), "x11|vulkan|1|");
+    }
 }

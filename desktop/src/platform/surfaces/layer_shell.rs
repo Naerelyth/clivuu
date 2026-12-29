@@ -1,8 +1,6 @@
 //! Native Wayland layers. No Xlib, XWayland focus repair or global input polling.
-use super::{
-    backend::{PaintWait, PinRole, PresentBarrier},
-    runtime::Library,
-};
+use super::backend::{PaintWait, PinRole, PresentBarrier};
+use crate::platform::runtime::Library;
 use clivuu_core::i18n::t;
 use gtk::{cairo, gdk, gio, glib, glib::translate::*, prelude::*};
 use std::{

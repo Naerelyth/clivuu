@@ -1,8 +1,6 @@
 //! X11/XWayland surfaces and passive menu observation. No layer-shell calls.
-use super::{
-    backend::{PaintWait, PresentBarrier, Signals},
-    runtime::Library,
-};
+use super::backend::{PaintWait, PresentBarrier, Signals};
+use crate::platform::runtime::Library;
 use clivuu_core::{annotation::Bounds, capture::Output, i18n::t};
 use gtk::{cairo, gdk, gio, glib, glib::translate::*, prelude::*};
 use std::{
